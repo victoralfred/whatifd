@@ -42,7 +42,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from whatifd.adapters.protocols import RawTrace, TraceSkipReason, TraceSource, TraceSourceError
+from whatifd.adapters.protocols import RawTrace, TraceSource
 from whatifd.cache.summary import CacheSummary
 from whatifd.config import SelectionConfig
 from whatifd.decision.failure_codes import make_failure_record
@@ -74,8 +74,6 @@ from whatifd.types.primitives import DecimalString, JsonPrimitive
 from whatifd.types.sensitive import sensitive_unwrap_scope
 from whatifd.types.statistical import MethodologyDisclosure, MultiplicityDisclosure
 from whatifd.types.verdict import Inconclusive
-
-_SAFE_TRACE_SKIP_REASONS = frozenset(reason.value for reason in TraceSkipReason)
 
 # Phase E.2 statistical-layer constants (BOOTSTRAP_SEED,
 # BOOTSTRAP_RESAMPLES, BOOTSTRAP_CI_LEVEL) live in
@@ -152,22 +150,11 @@ def _run_pipeline(
         runtime = replace(runtime, selection_seed=selection.seed)
     try:
         raw_traces, selection_findings = select_traces(trace_source.iter_traces(), selection)
-    except (SelectionError, TraceSourceError) as exc:
-        details: dict[str, JsonPrimitive]
-        if isinstance(exc, TraceSourceError):
-            code = "source_snapshot_unavailable"
-            message = f"Trace source {exc.reason.value}"
-            details = {"reason": exc.reason.name.lower()}
-            if type(exc.http_status) is int and 100 <= exc.http_status <= 599:
-                details["http_status"] = exc.http_status
-            if exc.exception_type is not None:
-                details["exception_type"] = _safe_exception_type(exc.exception_type)
-        else:
-            code, message, details = exc.code, str(exc), exc.details
-        failure = make_failure_record(code, id=code, message=message, details=details)
+    except SelectionError as exc:
+        failure = make_failure_record(exc.code, id=exc.code, message=str(exc), details=exc.details)
         finding = make_decision_finding(
             failure.code,
-            message=f"{message} Selection stopped before replay.",
+            message=f"{exc} Selection stopped before replay.",
             details=failure.details,
             derived_from_failures=[failure.id],
         )
@@ -326,23 +313,14 @@ def _evaluate_trace(
 ) -> _TraceOutcome:
     failure_id = f"delta-fn-{report_trace_id}"
     if trace.skip_reason is not None:
-        reason = (
-            trace.skip_reason
-            if trace.skip_reason in _SAFE_TRACE_SKIP_REASONS
-            else "source_marked_unusable"
-        )
         return _TraceOutcome(
             "unusable",
             failure=make_failure_record(
                 "trace_invalid",
                 id=failure_id,
                 trace_id=report_trace_id,
-                message=(
-                    "Trace extends beyond the source window. Widen it to include complete spans."
-                    if reason == TraceSkipReason.WINDOW_INCOMPLETE
-                    else "Trace source marked the selected trace unusable."
-                ),
-                details={"cohort": trace.cohort, "reason": reason},
+                message="Trace source marked the selected trace unusable.",
+                details={"cohort": trace.cohort, "reason": "source_marked_unusable"},
             ),
         )
     try:

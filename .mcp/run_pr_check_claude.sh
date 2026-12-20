@@ -20,7 +20,7 @@
 set -euo pipefail
 
 PR_NUMBER="${1:-}"
-if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+if [[ -z "$PR_NUMBER" ]]; then
     echo "Usage: $0 <pr-number>" >&2
     exit 2
 fi
@@ -43,36 +43,16 @@ trap 'rm -rf "$TMPDIR_WORK"' EXIT
 PR_JSON="$TMPDIR_WORK/pr.json"
 PR_DIFF="$TMPDIR_WORK/pr.diff"
 
-REPOSITORY="$(gh repo view --json nameWithOwner --jq .nameWithOwner)"
-revisions() {
-    gh api "repos/$REPOSITORY/pulls/$PR_NUMBER" --jq '[.base.sha, .head.sha] | join(" ")'
-}
-pinned="$(revisions)"
-read -r BASE_SHA HEAD_SHA <<< "$pinned"
-git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
-    fetch --no-tags --no-recurse-submodules "https://github.com/$REPOSITORY.git" \
-    "$BASE_SHA" "refs/pull/$PR_NUMBER/head"
-if ! git cat-file -e "$HEAD_SHA^{commit}"; then
-    echo "The PR head changed during fetch. Retry the review." >&2
-    exit 2
-fi
-
 # pr_checker.py needs both metadata AND the actual diff.
 gh pr view "$PR_NUMBER" \
     --json number,title,body,author,baseRefName,headRefName,files \
     > "$PR_JSON"
 
 gh pr diff "$PR_NUMBER" > "$PR_DIFF"
-if [[ "$(revisions)" != "$pinned" ]]; then
-    echo "The PR revision changed during fetch. Retry the review." >&2
-    exit 2
-fi
 
 CHECKER_ARGS=(
     --pr-json "$PR_JSON"
     --diff-file "$PR_DIFF"
-    --head-revision "$HEAD_SHA"
-    --base-revision "$BASE_SHA"
 )
 if [[ -n "${PR_REVIEW_OUTPUT:-}" ]]; then
     CHECKER_ARGS+=(--output-json "$PR_REVIEW_OUTPUT")

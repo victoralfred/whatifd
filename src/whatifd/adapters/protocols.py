@@ -37,7 +37,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -89,49 +88,6 @@ class ToolRecordingFailure:
         if self.http_status is not None:
             details["http_status"] = self.http_status
         return details
-
-
-class TraceSourceError(ValueError):
-    """The provider snapshot could not be collected safely."""
-
-    class Reason(StrEnum):
-        AUTHENTICATION = "authentication failed. Check the provider's read credentials."
-        RATE_LIMITED = "rate limited. Retry after the provider's rate-limit window."
-        REQUEST_FAILED = "request failed. Check provider availability and connectivity."
-        INVALID_RESPONSE = "returned malformed data. Check the provider's export format."
-        PAGINATION = "returned invalid pagination. Retry the export."
-        OBSERVATION_LIMIT = "exceeded the observation limit. Narrow the Langfuse query window."
-        INVALID_WINDOW = "requires increasing, timezone-aware Langfuse query bounds."
-        LEGACY_UNAVAILABLE = (
-            "does not support legacy Langfuse reads. Use SDK v4 or Observations v2."
-        )
-        CLIENT_SETUP = (
-            "could not initialize the Langfuse SDK. Check LANGFUSE_HOST and the installed SDK."
-        )
-
-    def __init__(
-        self,
-        reason: Reason,
-        *,
-        http_status: int | None = None,
-        exception_type: str | None = None,
-    ) -> None:
-        self.reason = reason
-        self.http_status = http_status
-        self.exception_type = exception_type
-        super().__init__(reason.value)
-
-
-class TraceSkipReason(StrEnum):
-    """Adapter diagnostics safe to include in a report."""
-
-    ROOT_MISSING = "root_span_missing"
-    ROOT_AMBIGUOUS = "root_span_ambiguous"
-    ROOT_CONTENT_MISSING = "root_content_missing"
-    WINDOW_INCOMPLETE = "trace_exceeds_query_window"
-    SPAN_TREE_INVALID = "span_tree_invalid"
-    SPAN_INVALID = "span_invalid"
-    SPAN_CONTENT_INVALID = "span_content_invalid"
 
 
 class RawTrace(BaseModel):
@@ -206,8 +162,8 @@ class RawTrace(BaseModel):
     skip_reason: str | None = Field(
         default=None,
         description=(
-            "Non-None when the trace is structurally unusable. Adapters may supply custom "
-            "reasons. Only registered TraceSkipReason strings are included verbatim in reports."
+            "Non-None when the trace is structurally unusable. Surfaces in "
+            "`FailureRecord` rather than silently dropping the row."
         ),
     )
 

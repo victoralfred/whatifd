@@ -38,7 +38,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-langfuse  = ["langfuse>=4.18,<6"]
+langfuse  = ["langfuse>=4.5.1"]
 inspect   = ["inspect-ai>=0.3.216"]
 anthropic = ["anthropic>=0.97.0"]
 dev = [

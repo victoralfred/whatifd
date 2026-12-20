@@ -11,7 +11,6 @@ from __future__ import annotations
 import pytest
 from conformance import TraceSourceConformance  # type: ignore[import-not-found]
 from whatifd.adapters import TraceSource
-from whatifd.adapters.protocols import TraceSkipReason, TraceSourceError
 
 from whatifd_phoenix import PhoenixTraceSource
 
@@ -26,7 +25,6 @@ def _make_root_span(
     """Construct a synthetic root span with OpenInference attributes."""
     return {
         "context.trace_id": trace_id,
-        "context.span_id": "root-1",
         "parent_id": None,
         "openinference.span.kind": "CHAIN",
         "input.value": user_input,
@@ -37,12 +35,9 @@ def _make_root_span(
     }
 
 
-def _make_child_span(
-    trace_id: str, parent_id: str = "root-1", *, span_id: str = "child"
-) -> dict[str, object]:
+def _make_child_span(trace_id: str, parent_id: str = "root") -> dict[str, object]:
     return {
         "context.trace_id": trace_id,
-        "context.span_id": span_id,
         "parent_id": parent_id,
         "openinference.span.kind": "TOOL",
         "tool.name": "search",
@@ -91,7 +86,9 @@ class TestSpanGrouping:
         assert len(traces) == 2
         assert {t.trace_id for t in traces} == {"t-1", "t-2"}
 
-    def test_rejects_snapshot_with_unidentified_span(self) -> None:
+    def test_skips_spans_without_trace_id(self) -> None:
+        # Defensive: a malformed span without a trace_id is dropped
+        # rather than crashing the iteration.
         spans = [
             _make_root_span("good"),
             {"parent_id": None, "input.value": "no-trace-id-here"},
@@ -100,9 +97,9 @@ class TestSpanGrouping:
             spans_provider=lambda: spans,
             cohort_classifier=_classify_baseline,
         )
-        with pytest.raises(TraceSourceError) as caught:
-            next(source.iter_traces())
-        assert caught.value.reason is TraceSourceError.Reason.INVALID_RESPONSE
+        traces = list(source.iter_traces())
+        assert len(traces) == 1
+        assert traces[0].trace_id == "good"
 
     def test_root_span_provides_user_content(self) -> None:
         spans = [_make_root_span("t-1", user_input="Q?", llm_output="A.")]
@@ -118,7 +115,11 @@ class TestSpanGrouping:
         assert trace.original_response.unwrap(reason="conformance test") == "A."
 
     @pytest.mark.parametrize("bad_trace_id", [None, "", 42, 3.14, b"bytes-id", []])
-    def test_rejects_invalid_trace_id(self, bad_trace_id: object) -> None:
+    def test_skips_spans_with_non_string_trace_id(self, bad_trace_id: object) -> None:
+        # Defensive: any non-string trace_id (None, empty str, int,
+        # float, bytes, list) is dropped rather than crashing or
+        # emitting a malformed RawTrace. The isinstance guard in
+        # iter_traces is the structural check.
         spans = [
             _make_root_span("good"),
             {"context.trace_id": bad_trace_id, "parent_id": None, "input.value": "x"},
@@ -127,8 +128,9 @@ class TestSpanGrouping:
             spans_provider=lambda: spans,
             cohort_classifier=_classify_baseline,
         )
-        with pytest.raises(TraceSourceError):
-            next(source.iter_traces())
+        traces = list(source.iter_traces())
+        assert len(traces) == 1
+        assert traces[0].trace_id == "good"
 
     def test_pii_attributes_wrapped_at_boundary(self) -> None:
         # Issue #87: OpenInference `user.id` and `session.id` are
@@ -219,7 +221,7 @@ class TestToolSpansProjection:
     def test_non_root_spans_appear_in_tool_spans(self) -> None:
         spans = [
             _make_root_span("t-1"),
-            _make_child_span("t-1", parent_id="root-1", span_id="first-child"),
+            _make_child_span("t-1", parent_id="root-1"),
             _make_child_span("t-1", parent_id="root-1"),
         ]
         source = PhoenixTraceSource(
@@ -251,7 +253,6 @@ class TestToolSpansProjection:
 
         child_with_content = {
             "context.trace_id": "t-1",
-            "context.span_id": "child",
             "parent_id": "root-1",
             "openinference.span.kind": "TOOL",
             "tool.name": "search",
@@ -279,7 +280,6 @@ class TestToolSpansProjection:
 
         child_with_pii = {
             "context.trace_id": "t-1",
-            "context.span_id": "child",
             "parent_id": "root-1",
             "openinference.span.kind": "TOOL",
             "tool.name": "search",
@@ -346,7 +346,13 @@ class TestRootIdentificationCorrectness:
     because its parent_id was dropped from the upstream tracer.
     """
 
-    def test_parentless_llm_and_chain_make_the_root_ambiguous(self) -> None:
+    def test_llm_kind_without_parent_is_not_root(self) -> None:
+        # Earlier draft of `_ROOT_SPAN_KINDS` included "LLM"; if a
+        # child LLM span has no parent_id (which happens with
+        # under-instrumented libraries), it would have been
+        # misidentified as the trace root and surfaced the LLM
+        # call's prompt as the trace's `user_message`. Pinned: only
+        # CHAIN/AGENT count as orchestration-kind roots; LLM does not.
         spans = [
             _make_root_span("t-1", user_input="user's question", llm_output="agent's answer"),
             {
@@ -362,8 +368,9 @@ class TestRootIdentificationCorrectness:
             cohort_classifier=_classify_baseline,
         )
         [trace] = list(source.iter_traces())
-        assert trace.skip_reason == TraceSkipReason.ROOT_AMBIGUOUS
-        assert trace.user_message.unwrap(reason="root-id test") == ""
+        # The user_message must be the orchestration-root's input,
+        # not the LLM child's prompt.
+        assert trace.user_message.unwrap(reason="root-id test") == "user's question"
 
 
 class TestStringifyJsonRouting:

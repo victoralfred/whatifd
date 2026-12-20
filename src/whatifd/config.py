@@ -66,15 +66,7 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from pydantic import (
-    AwareDatetime,
-    BaseModel,
-    ConfigDict,
-    Field,
-    ValidationError,
-    field_validator,
-    model_validator,
-)
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from whatifd.types.manifest import ExperimentShape
 from whatifd.types.primitives import JsonPrimitive
@@ -176,14 +168,6 @@ class SourceConfig(BaseModel):
             "retargeted without deleting the field)."
         ),
     )
-    langfuse_from: AwareDatetime | None = Field(
-        default=None,
-        description="Inclusive Langfuse observation window start. Defaults to 24 hours before the end.",
-    )
-    langfuse_to: AwareDatetime | None = Field(
-        default=None,
-        description="Exclusive Langfuse observation window end. Defaults to the start of the run.",
-    )
     # Datadog LLM Observability Export API options. Credentials
     # (`DD_API_KEY` / `DD_APP_KEY` / `DD_SITE`) read from the environment,
     # never config (secrets discipline, mirrors langfuse). Only the
@@ -212,13 +196,6 @@ class SourceConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check_adapter_required_fields(self) -> SourceConfig:
-        if (
-            self.adapter == "langfuse"
-            and self.langfuse_from is not None
-            and self.langfuse_to is not None
-            and self.langfuse_from >= self.langfuse_to
-        ):
-            raise ValueError("source.langfuse_from must be earlier than source.langfuse_to")
         if self.adapter == "phoenix" and self.spans_provider is None:
             raise ValueError(
                 "source.adapter='phoenix' requires source.spans_provider "

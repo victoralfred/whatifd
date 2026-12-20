@@ -37,7 +37,3 @@ def test_ci_unavailable_for_required_cohort_has_fix_suggestion() -> None:
     # the blocks_all finding to be actionable — `--accept-no-ci` escape
     # hatch is the v0.1 path.
     assert "ci_unavailable_for_required_cohort" in FIX_SUGGESTION_REGISTRY
-
-
-def test_source_snapshot_unavailable_has_fix_suggestion() -> None:
-    assert "source_snapshot_unavailable" in FIX_SUGGESTION_REGISTRY

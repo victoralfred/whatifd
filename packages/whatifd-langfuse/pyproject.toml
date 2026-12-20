@@ -19,14 +19,11 @@ classifiers = [
   "Topic :: Software Development :: Testing",
 ]
 
-# Library-style version pinning per industry practice: lower bound +
-# major-version cap. The lower bound matches the Langfuse SDK shape
-# this adapter targets (v4 introduced `LangfuseAPI` with the
-# `trace.list(...)` surface used here); the cap reserves the next
-# major for a coordinated migration if Langfuse changes that shape.
+# Observations v2 with logical roots and trace-context fields is
+# supported on SDK 4.18 and 5.x.
 dependencies = [
   "whatifd",
-  "langfuse>=4.5.1,<5.0",
+  "langfuse>=4.18,<6",
 ]
 
 [project.optional-dependencies]

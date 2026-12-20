@@ -1,0 +1,20 @@
+---
+session_id: 2026-12-20-provider-export-contracts
+started_at: 2026-12-20T12:45:07Z
+---
+
+## Session start
+
+**User request** Fix audit findings W09 and W10, add regression tests, and open a PR with a Verified SSH signature.
+
+**Design references** `whatifd-design`, the doctrine, adapter contracts and phases, and the Langfuse and Phoenix cascade entries.
+
+**Verification plan** Exercise Langfuse cursor pagination through the installed SDK and validate normalized Phoenix spans through the replay boundary. Check that malformed provider data produces safe diagnostics before scoring.
+
+## Session end
+
+**Implementation** The Langfuse adapter uses bounded Observations v2 queries with cursor pagination. Phoenix normalizes SDK records before root and parent validation. Source failures expose stable diagnostics without provider payloads. The adapter READMEs and change log describe the new behavior.
+
+**Verification** The workspace suite passed 1,572 tests with six skips. The isolated compatibility suite passed 25 tests using Langfuse SDK 5.3 and Phoenix client 1.31 with pandas. The Langfuse 4.18 wire tests passed in the workspace suite. Ruff and mypy passed.
+
+**Cascade** The provider export integrity entry records the snapshot and tree requirements. Live Langfuse service verification requires the dedicated smoke fixture and credentials.

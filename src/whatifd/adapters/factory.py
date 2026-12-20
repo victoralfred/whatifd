@@ -94,7 +94,7 @@ def build_trace_source(cfg: SourceConfig) -> TraceSource:
     if name == "stub":
         return StubTraceSource(specs=[])
     if name == "langfuse":
-        return _build_langfuse_source()
+        return _build_langfuse_source(cfg)
     if name == "phoenix":
         return _build_phoenix_source(cfg)
     if name == "datadog":
@@ -219,7 +219,7 @@ def build_scorer(cfg: ScorerConfig) -> Scorer:
     )
 
 
-def _build_langfuse_source() -> TraceSource:
+def _build_langfuse_source(cfg: SourceConfig) -> TraceSource:
     host = next((os.environ.get(k) for k in _LANGFUSE_HOST_ENV_KEYS if os.environ.get(k)), None)
     public_key = os.environ.get("LANGFUSE_PUBLIC_KEY")
     secret_key = os.environ.get("LANGFUSE_SECRET_KEY")
@@ -262,7 +262,7 @@ def _build_langfuse_source() -> TraceSource:
     # propagate as a raw `ValueError` past the CLI's
     # `AdapterFactoryError` handler.
     try:
-        client = Langfuse(host=host, public_key=public_key, secret_key=secret_key)
+        client = Langfuse(base_url=host, public_key=public_key, secret_key=secret_key)
         source: TraceSource = LangfuseTraceSource(
             # The real `LangfuseAPI` structurally satisfies the adapter's
             # `_LangfuseAPILike` Protocol (the adapter types `api` as a
@@ -276,13 +276,15 @@ def _build_langfuse_source() -> TraceSource:
             cohort_classifier=lambda t: (
                 "failure" if "failure" in (getattr(t, "tags", None) or []) else "baseline"
             ),
+            from_start_time=cfg.langfuse_from,
+            to_start_time=cfg.langfuse_to,
         )
     except AdapterFactoryError:
         # Already typed; let it propagate without re-wrapping.
         raise
     except Exception as exc:
         raise AdapterFactoryError(
-            f"langfuse adapter construction failed: {type(exc).__name__}: {exc}. "
+            f"langfuse adapter construction failed: {type(exc).__name__}. "
             "Check LANGFUSE_HOST format and credential validity."
         ) from exc
     return source

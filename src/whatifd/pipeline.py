@@ -42,7 +42,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from whatifd.adapters.protocols import RawTrace, TraceSource
+from whatifd.adapters.protocols import RawTrace, TraceSkipReason, TraceSource
 from whatifd.cache.summary import CacheSummary
 from whatifd.config import SelectionConfig
 from whatifd.decision.failure_codes import make_failure_record
@@ -74,6 +74,8 @@ from whatifd.types.primitives import DecimalString, JsonPrimitive
 from whatifd.types.sensitive import sensitive_unwrap_scope
 from whatifd.types.statistical import MethodologyDisclosure, MultiplicityDisclosure
 from whatifd.types.verdict import Inconclusive
+
+_SAFE_TRACE_SKIP_REASONS = frozenset(reason.value for reason in TraceSkipReason)
 
 # Phase E.2 statistical-layer constants (BOOTSTRAP_SEED,
 # BOOTSTRAP_RESAMPLES, BOOTSTRAP_CI_LEVEL) live in
@@ -313,6 +315,11 @@ def _evaluate_trace(
 ) -> _TraceOutcome:
     failure_id = f"delta-fn-{report_trace_id}"
     if trace.skip_reason is not None:
+        reason = (
+            trace.skip_reason
+            if trace.skip_reason in _SAFE_TRACE_SKIP_REASONS
+            else "source_marked_unusable"
+        )
         return _TraceOutcome(
             "unusable",
             failure=make_failure_record(
@@ -320,7 +327,7 @@ def _evaluate_trace(
                 id=failure_id,
                 trace_id=report_trace_id,
                 message="Trace source marked the selected trace unusable.",
-                details={"cohort": trace.cohort, "reason": "source_marked_unusable"},
+                details={"cohort": trace.cohort, "reason": reason},
             ),
         )
     try:

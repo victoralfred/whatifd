@@ -4,9 +4,11 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from types import SimpleNamespace
 
+import pytest
 from whatifd_inspect_ai import InspectAIScorer
 from whatifd_phoenix import PhoenixTraceSource
 
+from whatifd.adapters.protocols import TraceSourceError
 from whatifd.adapters.stub import StubTraceSource, StubTraceSpec
 from whatifd.contract import (
     ReplayConfig,
@@ -58,6 +60,39 @@ def test_fork_report_does_not_expose_exception_messages_or_source_ids() -> None:
     assert report.runtime.sensitive_unwraps
 
 
+def test_missing_phoenix_output_is_reported_without_replaying() -> None:
+    source = PhoenixTraceSource(
+        spans_provider=lambda: [
+            {
+                "context.trace_id": "PRIVATE_PHOENIX_ID",
+                "context.span_id": "root",
+                "span_kind": "AGENT",
+                "attributes.input.value": "PRIVATE_PHOENIX_INPUT",
+            }
+        ],
+        cohort_classifier=lambda _: "baseline",
+    )
+    floor = TrustFloor()
+    policy = DecisionPolicy()
+
+    def replay(_trace):
+        pytest.fail("replay started despite missing export content")
+
+    report = run_pipeline(
+        source,
+        delta_fn=replay,
+        floor=floor,
+        policy=policy,
+        runtime=_default_runtime(floor=floor, policy=policy),
+        methodology=_default_methodology(),
+        cache_summary=_default_cache_summary(),
+    )
+    [failure] = report.failures
+    assert failure.code == "trace_invalid"
+    assert failure.details["reason"] == "root_content_missing"
+    assert "PRIVATE_PHOENIX" not in encode_report_v01(report).decode()
+
+
 def test_overlapping_runs_keep_separate_access_records() -> None:
     barrier = Barrier(2)
     before = len(_audit_log)
@@ -106,7 +141,9 @@ def test_adapter_debug_logs_emit_labels_instead_of_payloads(caplog) -> None:
         ],
         cohort_classifier=lambda _: "baseline",
     )
-    assert list(source.iter_traces()) == []
+    with pytest.raises(TraceSourceError) as caught:
+        list(source.iter_traces())
+    assert secret not in str(caught.value)
 
     def failed(case):
         raise RuntimeError(secret)
@@ -127,7 +164,6 @@ def test_adapter_debug_logs_emit_labels_instead_of_payloads(caplog) -> None:
             rubric_text="fixture",
         )
         assert scorer.score(case).score is None
-    assert "span missing context.trace_id" in caplog.text
     assert "score callback failed" in caplog.text
     assert "did not contain a numeric result" in caplog.text
     assert secret not in caplog.text

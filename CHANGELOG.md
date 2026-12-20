@@ -21,6 +21,8 @@ change is called out under `### Changed (BREAKING)`.
 
 ### Fixed
 
+- Langfuse Cloud trace ingestion uses Observations v2, reconstructs spans across cursor pages, and stops on incomplete exports or unsafe query bounds.
+- Phoenix exports preserve root input, output, tool invocations, and span IDs. Missing evidence and malformed span trees are reported before replay.
 - Trace selection deduplicates stable provider IDs before applying limits, stops on conflicting records, and selects at most one trace per cohort and recorded session.
 - Tool replay consumes recorded calls in order, preserves structured results, and surfaces mismatched, incomplete, and unconsumed invocations as replay failures.
 - Ship now requires exact one-sided bounds on baseline regression, severe baseline regression, and failure rescue where applicable. The median bootstrap interval is descriptive, and `decision.max_ci_width` now enforces its configured precision.

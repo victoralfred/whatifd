@@ -1,0 +1,147 @@
+"""Synthetic Phoenix SDK export fixtures, with no external service traffic."""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+from whatifd.adapters.protocols import RawTrace, TraceSkipReason
+from whatifd.types.sensitive import Sensitive
+
+from whatifd_phoenix import PhoenixTraceSource
+
+_FRAME_ROOT = {
+    "context.trace_id": "trace-fixture",
+    "context.span_id": "root-fixture",
+    "span_kind": "AGENT",
+    "attributes.input.value": '{"messages":["question"]}',
+    "attributes.input.mime_type": "application/json",
+    "attributes.output.value": "answer",
+    "attributes.session.id": "fixture-session",
+}
+_FRAME_TOOL = {
+    "context.trace_id": "trace-fixture",
+    "context.span_id": "tool-fixture",
+    "span_kind": "TOOL",
+    "parent_id": "root-fixture",
+    "attributes.tool.name": "lookup",
+    "attributes.tool_call.function.arguments": '{"id":7}',
+    "attributes.output.value": '["recorded"]',
+    "attributes.output.mime_type": "application/json",
+    "attributes.tag.failed": True,
+}
+
+
+def _nested(row: dict[str, object]) -> dict[str, object]:
+    attributes = {key[11:]: value for key, value in row.items() if key.startswith("attributes.")}
+    return {
+        "name": "fixture span",
+        "context": {"trace_id": row["context.trace_id"], "span_id": row["context.span_id"]},
+        "span_kind": row["span_kind"],
+        "start_time": "2026-12-18T12:00:00Z",
+        "end_time": "2026-12-18T12:00:01Z",
+        "status_code": "OK",
+        "parent_id": row.get("parent_id"),
+        "attributes": attributes,
+    }
+
+
+def _check_trace(trace: RawTrace) -> None:
+    assert trace.skip_reason is None
+    assert trace.trace_id == "trace-fixture"
+    assert trace.metadata["context.span_id"] == "root-fixture"
+    assert trace.cohort == "failure"
+    assert trace.cluster_key == "fixture-session"
+    assert isinstance(trace.metadata["session.id"], Sensitive)
+    assert trace.user_message.unwrap(reason="test exported input") == '{"messages":["question"]}'
+    assert trace.original_response.unwrap(reason="test exported output") == "answer"
+    assert trace.replay_context is not None
+    assert '"messages"' in trace.replay_context.unwrap(reason="test structured export")
+    [tool] = trace.tool_spans
+    assert tool.tool_call_id == "tool-fixture"
+    assert tool.attributes["parent_id"] == "root-fixture"
+    assert tool.args == {"id": 7}
+    assert tool.output_format == "json"
+    assert (
+        tool.output is not None
+        and tool.output.unwrap(reason="test exported tool output") == '["recorded"]'
+    )
+    for fields in (trace.metadata, tool.attributes):
+        assert all(".value" not in key and "function.arguments" not in key for key in fields)
+
+
+def _classify(spans: list[dict[str, object]]) -> str:
+    return "failure" if any(span.get("attributes.tag.failed") for span in spans) else "baseline"
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_export_preserves_wrapped_io_and_span_links(nested: bool) -> None:
+    records = [_FRAME_TOOL, {**_FRAME_ROOT, "parent_id": float("nan")}]
+    if nested:
+        records = [_nested(_FRAME_TOOL), _nested(_FRAME_ROOT)]
+    source = PhoenixTraceSource(spans_provider=lambda: records, cohort_classifier=_classify)
+    [trace] = list(source.iter_traces())
+    _check_trace(trace)
+
+
+@pytest.mark.parametrize(
+    ("rows", "reason"),
+    [
+        ([_FRAME_TOOL], TraceSkipReason.ROOT_MISSING),
+        ([_FRAME_ROOT, {**_FRAME_TOOL, "parent_id": None}], TraceSkipReason.ROOT_AMBIGUOUS),
+        (
+            [_FRAME_ROOT, {**_FRAME_TOOL, "parent_id": "orphan-parent"}],
+            TraceSkipReason.SPAN_TREE_INVALID,
+        ),
+        (
+            [_FRAME_ROOT, {**_FRAME_TOOL, "parent_id": "tool-fixture"}],
+            TraceSkipReason.SPAN_TREE_INVALID,
+        ),
+        ([_FRAME_ROOT, _FRAME_TOOL, _FRAME_TOOL], TraceSkipReason.SPAN_TREE_INVALID),
+        (
+            [{**_FRAME_ROOT, "attributes.output.value": float("nan")}],
+            TraceSkipReason.ROOT_CONTENT_MISSING,
+        ),
+        ([{**_FRAME_ROOT, "attributes.input.value": None}], TraceSkipReason.ROOT_CONTENT_MISSING),
+        ([{**_FRAME_ROOT, "output.value": "conflicting alias"}], TraceSkipReason.SPAN_INVALID),
+    ],
+)
+def test_malformed_export_leaves_an_explicit_unusable_trace(rows, reason) -> None:
+    source = PhoenixTraceSource(spans_provider=lambda: rows, cohort_classifier=_classify)
+    [trace] = list(source.iter_traces())
+    assert trace.skip_reason == reason
+    assert trace.user_message.unwrap(reason="test malformed export") == ""
+    assert trace.tool_spans == []
+
+
+def test_phoenix_client_default_dataframe_export() -> None:
+    phoenix = pytest.importorskip("phoenix.client")
+    pd = pytest.importorskip("pandas")
+    # Phoenix's multipart table response encodes column names with a leading
+    # prefix. The SDK removes it and keeps context.span_id as the index.
+    frame = pd.DataFrame([_FRAME_TOOL, _FRAME_ROOT]).set_index("context.span_id")
+    encoded = (
+        frame.add_prefix("column_").rename_axis("index_context.span_id").to_json(orient="table")
+    )
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST"
+        assert request.url.path == "/v1/spans"
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "multipart/mixed; boundary=phoenix-fixture"},
+            text=f"--phoenix-fixture\r\nContent-Type: application/json\r\n\r\n{encoded}\r\n--phoenix-fixture--\r\n",
+        )
+
+    with httpx.Client(
+        base_url="https://phoenix.invalid", transport=httpx.MockTransport(handle)
+    ) as transport:
+        client = phoenix.Client(base_url="https://phoenix.invalid", http_client=transport)
+
+        def provider():
+            spans = client.spans.get_spans_dataframe(project_identifier="fixture")
+            assert spans.index.name == "context.span_id"
+            return spans.reset_index().to_dict(orient="records")
+
+        source = PhoenixTraceSource(spans_provider=provider, cohort_classifier=_classify)
+        [trace] = list(source.iter_traces())
+    _check_trace(trace)

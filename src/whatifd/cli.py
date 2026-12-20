@@ -347,6 +347,7 @@ def _run_fork_pipeline(
 
     from whatifd import __version__ as _whatif_version
     from whatifd.adapters import AdapterFactoryError, build_scorer, build_trace_source
+    from whatifd.adapters.protocols import TraceSourceError
     from whatifd.cache.summary import CachePolicySnapshot, CacheSummary
     from whatifd.cli_pipeline import build_delta_fn
     from whatifd.pipeline import run_pipeline
@@ -553,6 +554,9 @@ def _run_fork_pipeline(
             cache_summary=cache_summary,
             selection=cfg.selection,
         )
+    except TraceSourceError as exc:
+        typer.echo(f"whatifd: trace source {exc.reason.value}", err=True)
+        return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
     except Exception:  # boundary catch; cardinal #1
         typer.echo(
             "whatifd: pipeline error while accessing the configured source or runner.", err=True

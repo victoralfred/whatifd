@@ -241,6 +241,9 @@ def test_claude_can_inspect_unchanged_source_and_must_cite_head_evidence(
 
     def create(**request):
         calls.append(request)
+        output_format = request["output_config"]["format"]
+        assert output_format["type"] == "json_schema"
+        assert "blocking_evidence" in output_format["schema"]["required"]
         if len(calls) == 1:
             assert "_safe_exception_type" in request["messages"][0]["content"]
             return SimpleNamespace(content=[
@@ -266,6 +269,8 @@ def test_claude_can_inspect_unchanged_source_and_must_cite_head_evidence(
             "summary": summary,
             "blocking_issues": [summary] if state == "dont_ship" else [],
             "blocking_evidence": citations,
+            "suggestions": [],
+            "cardinal_rule_citations": [],
         }))])
 
     monkeypatch.setitem(

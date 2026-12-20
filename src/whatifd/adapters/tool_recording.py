@@ -86,14 +86,26 @@ def datetime_order(value: object) -> float | None:
 
 
 def ordered_spans(
-    spans: Sequence[_Span], order: Callable[[_Span], float | int | None]
+    spans: Sequence[_Span],
+    order: Callable[[_Span], float | int | None],
+    *,
+    include: Callable[[_Span], bool] | None = None,
 ) -> list[_Span]:
-    positions = [order(span) for span in spans]
-    if any(value is None for value in positions):
-        return list(spans)
-    return [
-        spans[index] for index in sorted(range(len(spans)), key=lambda index: positions[index] or 0)
-    ]
+    """Sort eligible spans in their original slots when all eligible times are known."""
+    result = list(spans)
+    slots: list[int] = []
+    timed: list[tuple[int | float, _Span]] = []
+    for index, span in enumerate(spans):
+        if include is not None and not include(span):
+            continue
+        position = order(span)
+        if position is None:
+            return result
+        slots.append(index)
+        timed.append((position, span))
+    for index, (_, span) in zip(slots, sorted(timed, key=lambda item: item[0]), strict=True):
+        result[index] = span
+    return result
 
 
 def recorded_tool_span(

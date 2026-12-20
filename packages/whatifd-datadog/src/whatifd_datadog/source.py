@@ -310,7 +310,11 @@ class DatadogTraceSource:
         # from `spans`.
         tool_spans = [
             _project_tool_span(s)
-            for s in ordered_spans([span for span in spans if span is not root], _span_start)
+            for s in ordered_spans(
+                [span for span in spans if span is not root],
+                _span_start,
+                include=lambda span: str(span.get(_ATTR_SPAN_KIND) or "tool").lower() == "tool",
+            )
         ]
         captured_input, _ = read_captured_io(root)
         session_id = root.get("session_id")

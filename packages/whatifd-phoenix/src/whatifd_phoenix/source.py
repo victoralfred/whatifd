@@ -339,6 +339,7 @@ class PhoenixTraceSource:
             for s in ordered_spans(
                 [span for span in spans if span is not root],
                 lambda span: datetime_order(span.get("start_time")),
+                include=lambda span: str(span.get(_ATTR_SPAN_KIND) or "tool").lower() == "tool",
             )
         ]
         captured_input, _ = read_captured_io(root)

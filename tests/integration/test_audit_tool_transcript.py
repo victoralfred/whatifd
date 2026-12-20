@@ -46,6 +46,15 @@ def _phoenix(missing_args: bool) -> TraceSource:
         if not missing_args:
             span["input.value"] = '{"location":"London","options":{"units":"metric"}}'
         spans.append(span)
+    spans.insert(
+        2,
+        {
+            "context.trace_id": "provider-trace",
+            "context.span_id": "untimed-generation",
+            "parent_id": "root",
+            "openinference.span.kind": "LLM",
+        },
+    )
     return PhoenixTraceSource(spans_provider=lambda: spans, cohort_classifier=lambda _: "baseline")
 
 
@@ -72,6 +81,15 @@ def _datadog(missing_args: bool) -> TraceSource:
         if not missing_args:
             span["input"] = {"value": '{"location":"London","options":{"units":"metric"}}'}
         spans.append(span)
+    spans.insert(
+        2,
+        {
+            "trace_id": "provider-trace",
+            "span_id": "untimed-generation",
+            "parent_id": "root",
+            "span_kind": "llm",
+        },
+    )
     return DatadogTraceSource(spans_provider=lambda: spans, cohort_classifier=lambda _: "baseline")
 
 
@@ -118,7 +136,10 @@ def test_provider_tool_transcript_through_replay(provider, scenario: str) -> Non
     source = provider(scenario == "missing_args")
     (trace,) = list(source.iter_traces())
     assert trace.cluster_key == "fixture-session"
-    assert [span.tool_call_id for span in trace.tool_spans] == ["tool-1", "tool-2"]
+    assert [span.tool_call_id for span in trace.tool_spans if span.kind.lower() == "tool"] == [
+        "tool-1",
+        "tool-2",
+    ]
     calls = []
 
     def run(trace_input: TraceInput, config: ReplayConfig, tool_cache: ToolCache) -> ReplayOutput:

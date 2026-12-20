@@ -18,3 +18,7 @@ started_at: 2026-12-20T12:45:07Z
 **Verification** The workspace suite passed 1,572 tests with six skips. The isolated compatibility suite passed 25 tests using Langfuse SDK 5.3 and Phoenix client 1.31 with pandas. The Langfuse 4.18 wire tests passed in the workspace suite. Ruff and mypy passed.
 
 **Cascade** The provider export integrity entry records the snapshot and tree requirements. Live Langfuse service verification requires the dedicated smoke fixture and credentials.
+
+## PR review follow-up
+
+A fresh Claude review of the original PR revision identified the SDK constructor test gap and asked for clearer trace and provider diagnostics. The original automated run retained only its verdict. This follow-up validates the real constructor through the wire fixtures, gives malformed content its own diagnostic, and registers provider snapshot failures and remedies in the report. Observations v2 classifiers now receive wrapped content without raw child rows. The trusted workflow publishes bounded verdict reasons and doctrine citations as visible comment text.

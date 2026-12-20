@@ -30,6 +30,8 @@ Format per entry:
 
 **Verification** SDK wire fixtures cover Langfuse cursor traversal and failure responses and Phoenix DataFrame decoding. Live Langfuse verification requires a dedicated test project and known fixture window.
 
+**Review follow-up** Provider read failures enter the report as a blocking Inconclusive finding with remediation. The Langfuse v2 classifier receives wrapped content without raw child observations. Phoenix distinguishes an unencodable payload from a conflicting export record. Claude doctrine comments carry a bounded text projection of the reviewer output. Provider error bodies and raw model responses stay in the review job.
+
 ### Audit W07/W08 — replay isolation and private evidence
 
 **Trust boundary** Keep credentialed providers and the harness on the trusted base. An immutable OCI image can run the replay protocol in a disposable, network-disabled container. Tool lookups use the recorded broker. Offline model inference may live inside the candidate image.

@@ -140,6 +140,8 @@ State semantics:
 - **dont_ship** — at least one cardinal rule violation, OR missing tests for behavioral change, OR sensitive data leaked, OR the change weakens a structural guarantee.
 - **inconclusive** — diff too large to evaluate fairly, refactor with unclear scope, ambiguous case where you cannot recommend ship without human judgment.
 
+The review may be published on the pull request. Describe any sensitive evidence by type and location without quoting credentials, private payloads, or unrelated PR text.
+
 Be specific but TERSE. Each `blocking_issues` entry, `suggestions` entry, and `cardinal_rule_citations` entry should be one sentence — no multi-paragraph explanations, no essays, no quoted code blocks. Cite line ranges or file paths inline. The reviewer reading this report has 3 minutes; respect their time. Cap `blocking_issues` and `suggestions` at 5 items each. Do NOT default to ship; when in doubt, prefer inconclusive."""
 
 
@@ -189,17 +191,32 @@ def parse_response(text: str, model: str) -> ReviewVerdict:
             cleaned = "\n".join(lines[1:-1])
 
     data = json.loads(cleaned)
+    if not isinstance(data, dict):
+        raise ValueError("Claude verdict must be a JSON object.")
 
     state = data.get("state")
     if state not in ("ship", "dont_ship", "inconclusive"):
-        raise ValueError(f"Invalid state in response: {state!r}")
+        raise ValueError("Claude verdict contains an invalid state.")
+    summary = data.get("summary")
+    if not isinstance(summary, str) or not summary.strip():
+        raise ValueError("Claude verdict must include a summary.")
+
+    def reasons(key: str) -> list[str]:
+        entries = data.get(key, [])
+        if not isinstance(entries, list) or not all(isinstance(item, str) for item in entries):
+            raise ValueError(f"Claude verdict field {key} must contain a list of strings.")
+        return [item for item in entries if item.strip()]
+
+    blockers = reasons("blocking_issues")
+    if state == "dont_ship" and not blockers:
+        raise ValueError("Claude returned Don't Ship without a blocking reason.")
 
     return ReviewVerdict(
         state=state,
-        summary=str(data.get("summary", "")),
-        blocking_issues=list(data.get("blocking_issues", [])),
-        suggestions=list(data.get("suggestions", [])),
-        cardinal_rule_citations=list(data.get("cardinal_rule_citations", [])),
+        summary=summary,
+        blocking_issues=blockers,
+        suggestions=reasons("suggestions"),
+        cardinal_rule_citations=reasons("cardinal_rule_citations"),
         review_method="claude",
         model=model,
     )

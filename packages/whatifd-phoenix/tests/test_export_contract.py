@@ -113,6 +113,18 @@ def test_malformed_export_leaves_an_explicit_unusable_trace(rows, reason) -> Non
     assert trace.tool_spans == []
 
 
+def test_unencodable_span_content_has_a_distinct_failure_and_keeps_cohort() -> None:
+    broken_tool = {**_FRAME_TOOL, "attributes.output.value": object()}
+    source = PhoenixTraceSource(
+        spans_provider=lambda: [_FRAME_ROOT, broken_tool], cohort_classifier=_classify
+    )
+    [trace] = list(source.iter_traces())
+    assert trace.skip_reason == TraceSkipReason.SPAN_CONTENT_INVALID
+    assert trace.cohort == "failure"
+    assert trace.cluster_key == "fixture-session"
+    assert trace.tool_spans == []
+
+
 def test_phoenix_client_default_dataframe_export() -> None:
     phoenix = pytest.importorskip("phoenix.client")
     pd = pytest.importorskip("pandas")

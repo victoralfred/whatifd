@@ -61,13 +61,20 @@ class _TraceLike(Protocol):
     `Trace` model exposes (`langfuse.api.commons.types.trace.Trace`).
     """
 
-    id: str
-    input: Any
-    output: Any
-    metadata: Any
-    tags: Any
-    user_id: Any
-    session_id: Any
+    @property
+    def id(self) -> str: ...
+    @property
+    def input(self) -> Any: ...
+    @property
+    def output(self) -> Any: ...
+    @property
+    def metadata(self) -> Any: ...
+    @property
+    def tags(self) -> Any: ...
+    @property
+    def user_id(self) -> Any: ...
+    @property
+    def session_id(self) -> Any: ...
 
 
 @runtime_checkable
@@ -100,18 +107,16 @@ class _ObservationsAPI(Protocol):
     observations: _ObservationsClient
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class _ObservationTrace:
     id: str
-    input: Any
-    output: Any
-    metadata: Any
-    tags: Any
-    user_id: Any
-    session_id: Any
+    input: Sensitive[str]
+    output: Sensitive[str]
+    metadata: Mapping[str, Any]
+    tags: tuple[str, ...]
+    user_id: Sensitive[str] | None
+    session_id: Sensitive[str] | None
     name: str | None
-    observations: list[ObservationV2]
-    root_observation_id: str | None
 
 
 def _decode_io(value: object) -> object:
@@ -187,6 +192,8 @@ class LangfuseTraceSource:
             yield from self._iter_observations(api.observations)
         elif isinstance(api, _LegacyAPI) and isinstance(api.trace, _TraceClientLike):
             yield from self._iter_legacy(api.trace)
+        elif self.legacy:
+            raise TraceSourceError(TraceSourceError.Reason.LEGACY_UNAVAILABLE)
         else:
             raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE)
 
@@ -278,19 +285,8 @@ class LangfuseTraceSource:
         ]
         root = roots[0] if len(roots) == 1 else None
         context = root or spans[0]
-        source = _ObservationTrace(
-            id=trace_id,
-            input=_decode_io(root.input) if root else None,
-            output=_decode_io(root.output) if root else None,
-            metadata=root.metadata if root else None,
-            tags=context.tags,
-            user_id=context.user_id,
-            session_id=context.session_id,
-            name=context.trace_name,
-            observations=spans,
-            root_observation_id=root.id if root else None,
-        )
         parents = {span.id: span.parent_observation_id for span in spans}
+        reason = None
         if root is None:
             reason = TraceSkipReason.ROOT_AMBIGUOUS if roots else TraceSkipReason.ROOT_MISSING
         elif "" in parents or len(parents) != len(spans) or not spans_reach_root(parents, root.id):
@@ -300,11 +296,58 @@ class LangfuseTraceSource:
             for span in spans
         ):
             reason = TraceSkipReason.WINDOW_INCOMPLETE
-        elif source.input in (None, "") or source.output in (None, ""):
-            reason = TraceSkipReason.ROOT_CONTENT_MISSING
-        else:
-            return self._project(source, from_observations=True)
-        return self._project(source, from_observations=True, skip_reason=reason)
+
+        user_message = Sensitive("", "user_content")
+        original_response = Sensitive("", "user_content")
+        replay_context = None
+        tool_spans: list[ToolSpan] = []
+        recording_error = None
+        metadata: dict[str, Any] = {}
+        if root is not None and reason is None:
+            raw_input, raw_output = _decode_io(root.input), _decode_io(root.output)
+            if raw_input in (None, "") or raw_output in (None, ""):
+                reason = TraceSkipReason.ROOT_CONTENT_MISSING
+            else:
+                try:
+                    root_metadata = wrap_pii_attributes(root.metadata or {})
+                    input_text, output_text = _stringify(raw_input), _stringify(raw_output)
+                except (TypeError, ValueError, RecursionError):
+                    reason = TraceSkipReason.SPAN_CONTENT_INVALID
+                else:
+                    metadata = root_metadata
+                    user_message = Sensitive(input_text, "user_content")
+                    original_response = Sensitive(output_text, "user_content")
+                    replay_context = structured_input(raw_input)
+                    tool_spans, recording_error = self._project_tools(
+                        [span for span in spans if span is not root], from_observations=True
+                    )
+
+        tags = tuple(context.tags or ())
+        metadata["tags"] = list(tags)
+        source = _ObservationTrace(
+            id=trace_id,
+            input=user_message,
+            output=original_response,
+            metadata=MappingProxyType(metadata),
+            tags=tags,
+            user_id=Sensitive(context.user_id, "user_content") if context.user_id else None,
+            session_id=Sensitive(context.session_id, "user_content")
+            if context.session_id
+            else None,
+            name=context.trace_name,
+        )
+        return RawTrace(
+            trace_id=trace_id,
+            cohort=self.cohort_classifier(source),
+            user_message=user_message,
+            original_response=original_response,
+            cluster_key=context.session_id,
+            tool_spans=tool_spans,
+            tool_recording_error=recording_error,
+            skip_reason=reason,
+            replay_context=replay_context,
+            metadata=metadata,
+        )
 
     def adapter_metadata(self) -> AdapterMetadata:
         from whatifd_langfuse import __version__ as package_version
@@ -318,9 +361,7 @@ class LangfuseTraceSource:
     def cluster_key_support(self) -> ClusterKeySupport:
         return ClusterKeySupport(available_keys=("session_id",))
 
-    def _tool_spans(
-        self, trace: _TraceLike, *, from_observations: bool = False
-    ) -> tuple[list[ToolSpan], ToolRecordingFailure | None]:
+    def _tool_spans(self, trace: _TraceLike) -> tuple[list[ToolSpan], ToolRecordingFailure | None]:
         observations = getattr(trace, "observations", None)
         if observations is None or observations == []:
             return [], None
@@ -351,13 +392,13 @@ class LangfuseTraceSource:
                 if isinstance(item_id := getattr(item, "id", None), str)
             ):
                 return [], ToolRecordingFailure("observations_incomplete")
-        root_id = getattr(trace, "root_observation_id", None)
-        tools = [
-            item
-            for item in observations
-            if str(getattr(item, "type", "")).upper() == "TOOL"
-            and (root_id is None or getattr(item, "id", None) != root_id)
-        ]
+        return self._project_tools(observations)
+
+    @staticmethod
+    def _project_tools(
+        observations: list[Any], *, from_observations: bool = False
+    ) -> tuple[list[ToolSpan], ToolRecordingFailure | None]:
+        tools = [item for item in observations if str(getattr(item, "type", "")).upper() == "TOOL"]
         if len(tools) > 1:
             times = [datetime_order(getattr(item, "start_time", None)) for item in tools]
             if None in times or len(set(times)) != len(times):
@@ -382,13 +423,7 @@ class LangfuseTraceSource:
             )
         return tool_spans, None
 
-    def _project(
-        self,
-        trace: _TraceLike,
-        *,
-        from_observations: bool = False,
-        skip_reason: TraceSkipReason | None = None,
-    ) -> RawTrace:
+    def _project(self, trace: _TraceLike) -> RawTrace:
         # Sensitive-wrap boundary (cardinal #5): `input` and `output`
         # ARE user content and get wrapped. `metadata` is NOT
         # wrapped because Langfuse's `metadata` field carries
@@ -410,11 +445,7 @@ class LangfuseTraceSource:
         tags = getattr(trace, "tags", None)
         if isinstance(tags, (list, tuple)):
             metadata["tags"] = [tag for tag in tags if isinstance(tag, str)]
-        tool_spans, recording_error = (
-            self._tool_spans(trace, from_observations=from_observations)
-            if skip_reason is None
-            else ([], None)
-        )
+        tool_spans, recording_error = self._tool_spans(trace)
         session_id = getattr(trace, "session_id", None)
         return RawTrace(
             trace_id=trace.id,
@@ -424,7 +455,6 @@ class LangfuseTraceSource:
             cluster_key=session_id if isinstance(session_id, str) else None,
             tool_spans=tool_spans,
             tool_recording_error=recording_error,
-            skip_reason=skip_reason,
             replay_context=structured_input(trace.input),
             # Wrap PII-bearing attributes at the boundary (cardinal #5,
             # issue #87). Langfuse trace.metadata routinely surfaces

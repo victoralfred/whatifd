@@ -59,6 +59,15 @@ class FixSuggestion:
 
 
 _REGISTRY_BUILDER: dict[str, FixSuggestion] = {
+    "source_snapshot_unavailable": FixSuggestion(
+        finding_code="source_snapshot_unavailable",
+        summary="The trace source did not return a usable snapshot.",
+        steps=(
+            "Follow the provider diagnostic in the blocking finding before retrying.",
+            "Verify the next export is complete and fits its query window and observation budget.",
+        ),
+        description="A partial provider export cannot support replay or cohort selection.",
+    ),
     "trace_identity_invalid": FixSuggestion(
         finding_code="trace_identity_invalid",
         summary="A source record lacks a usable identity.",

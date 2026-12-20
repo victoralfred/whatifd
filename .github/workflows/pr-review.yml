@@ -60,6 +60,7 @@ jobs:
       pull-requests: read
     outputs:
       verdict: ${{ steps.review.outputs.verdict }}
+      details: ${{ steps.review.outputs.details }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -73,6 +74,8 @@ jobs:
       - name: Fetch the pull request as data
         env:
           GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -80,6 +83,8 @@ jobs:
           test "$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)" = "$HEAD_SHA"
           umask 077
           mkdir -p .pr-review
+          gh api "repos/$REPOSITORY/contents/tools/pr_review_public.jq?ref=$WORKFLOW_SHA" --jq .content |
+            base64 --decode > .pr-review/public.jq
           gh pr view "$PR_NUMBER" --json number,files > .pr-review/pr.json
           gh pr diff "$PR_NUMBER" > .pr-review/pr.diff
           test "$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)" = "$HEAD_SHA"
@@ -90,14 +95,20 @@ jobs:
           ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL || 'claude-haiku-4-5' }}
         run: |
           set -euo pipefail
+          umask 077
           status=0
-          python tools/pr_checker.py --pr-json .pr-review/pr.json --diff-file .pr-review/pr.diff >/dev/null 2>&1 || status=$?
+          python tools/pr_checker.py --pr-json .pr-review/pr.json --diff-file .pr-review/pr.diff \
+            --output-json .pr-review/verdict.json >/dev/null 2>&1 || status=$?
           case "$status" in
             0) echo 'verdict=ship' >> "$GITHUB_OUTPUT" ;;
             1) echo 'verdict=dont_ship' >> "$GITHUB_OUTPUT" ;;
             2) echo 'verdict=inconclusive' >> "$GITHUB_OUTPUT" ;;
             *) exit 1 ;;
           esac
+          if [[ -s .pr-review/verdict.json ]]; then
+            details="$(jq -ce -f .pr-review/public.jq .pr-review/verdict.json)"
+            printf 'details=%s\n' "$details" >> "$GITHUB_OUTPUT"
+          fi
 
   publish:
     needs: review
@@ -114,6 +125,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           VERDICT: ${{ needs.review.outputs.verdict }}
+          DETAILS: ${{ needs.review.outputs.details }}
         run: |
           set -euo pipefail
           actual="$(gh pr view "$PR_NUMBER" --repo "$REPOSITORY" --json headRefOid --jq .headRefOid)"
@@ -124,8 +136,21 @@ jobs:
             inconclusive) state=success; label="Inconclusive. Human review is required." ;;
             *) exit 1 ;;
           esac
+          {
+            printf '## Claude doctrine review\n\n**%s** · `%s`\n\n' "$label" "$HEAD_SHA"
+            if [[ -n "$DETAILS" ]]; then
+              printf '%s\n' "$DETAILS" | jq -r '
+                def section($heading; $items):
+                  if ($items // [] | length) > 0 then "", $heading, ($items[] | "- " + .) else empty end;
+                .summary,
+                section("Blocking issues"; .blocking_issues),
+                section("Doctrine citations"; .cardinal_rule_citations),
+                section("Suggestions"; .suggestions)
+              ' | fold -s -w 96 | sed 's/^/    /'
+            else
+              printf 'No reviewer rationale was available. Check the trusted workflow run and retry.\n'
+            fi
+          } | gh pr comment "$PR_NUMBER" --repo "$REPOSITORY" --body-file -
           gh api --method POST "repos/$REPOSITORY/statuses/$HEAD_SHA" \
             -f state="$state" -f context=whatifd/doctrine -f description="$VERDICT $BASE_SHA" \
             -f target_url="$GITHUB_SERVER_URL/$REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
-          printf '## Claude doctrine review\n\n%s\n' "$label" |
-            gh pr comment "$PR_NUMBER" --repo "$REPOSITORY" --body-file -

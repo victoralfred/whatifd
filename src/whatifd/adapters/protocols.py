@@ -102,6 +102,9 @@ class TraceSourceError(ValueError):
         PAGINATION = "returned invalid pagination. Retry the export."
         OBSERVATION_LIMIT = "exceeded the observation limit. Narrow the Langfuse query window."
         INVALID_WINDOW = "requires increasing, timezone-aware Langfuse query bounds."
+        LEGACY_UNAVAILABLE = (
+            "does not support legacy Langfuse reads. Use SDK v4 or Observations v2."
+        )
 
     def __init__(self, reason: Reason, *, http_status: int | None = None) -> None:
         self.reason = reason
@@ -118,6 +121,7 @@ class TraceSkipReason(StrEnum):
     WINDOW_INCOMPLETE = "trace_exceeds_query_window"
     SPAN_TREE_INVALID = "span_tree_invalid"
     SPAN_INVALID = "span_invalid"
+    SPAN_CONTENT_INVALID = "span_content_invalid"
 
 
 class RawTrace(BaseModel):

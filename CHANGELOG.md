@@ -21,6 +21,7 @@ change is called out under `### Changed (BREAKING)`.
 
 ### Fixed
 
+- Claude doctrine review comments show the verdict rationale, blocking issues, citations, and suggestions when returned by Claude. Provider error payloads stay private.
 - Langfuse Cloud trace ingestion uses Observations v2, reconstructs spans across cursor pages, and stops on incomplete exports or unsafe query bounds.
 - Phoenix exports preserve root input, output, tool invocations, and span IDs. Missing evidence and malformed span trees are reported before replay.
 - Trace selection deduplicates stable provider IDs before applying limits, stops on conflicting records, and selects at most one trace per cohort and recorded session.

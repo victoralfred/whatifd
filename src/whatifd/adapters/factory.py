@@ -285,8 +285,9 @@ def _build_langfuse_source(cfg: SourceConfig) -> TraceSource:
     except Exception as exc:
         raise AdapterFactoryError(
             f"langfuse adapter construction failed: {type(exc).__name__}. "
-            "Check LANGFUSE_HOST format and credential validity."
-        ) from exc
+            "Check that LANGFUSE_HOST is an HTTP(S) URL and that the installed SDK "
+            "and read credentials are configured."
+        ) from None
     return source
 
 

@@ -294,7 +294,7 @@ class PhoenixTraceSource:
 
     def iter_traces(self) -> Iterator[RawTrace]:
         spans_by_trace: defaultdict[str, list[dict[str, object]]] = defaultdict(list)
-        invalid: set[str] = set()
+        invalid: dict[str, TraceSkipReason] = {}
         for record in self.spans_provider():
             if not isinstance(record, Mapping):
                 raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE)
@@ -302,23 +302,23 @@ class PhoenixTraceSource:
             trace_id = span.get(_ATTR_TRACE_ID)
             if not isinstance(trace_id, str) or not trace_id:
                 raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE)
-            try:
-                spans_by_trace[trace_id].append(_wrap_user_content_in_span(span))
-            except (TypeError, ValueError, RecursionError):
-                spans_by_trace[trace_id].append(
-                    {key: span[key] for key in (_ATTR_TRACE_ID, _ATTR_PARENT_ID) if key in span}
-                )
-                conflict = True
             if conflict:
-                invalid.add(trace_id)
+                invalid.setdefault(trace_id, TraceSkipReason.SPAN_INVALID)
+            try:
+                wrapped = _wrap_user_content_in_span(span)
+            except (TypeError, ValueError, RecursionError):
+                invalid.setdefault(trace_id, TraceSkipReason.SPAN_CONTENT_INVALID)
+                wrapped = {
+                    key: value
+                    for key, value in span.items()
+                    if key not in (_ATTR_INPUT, _ATTR_OUTPUT, "tool_call.function.arguments")
+                }
+            spans_by_trace[trace_id].append(wrapped)
 
         for emitted, (trace_id, spans) in enumerate(spans_by_trace.items()):
             if self.max_traces is not None and emitted >= self.max_traces:
                 return
-            if trace_id in invalid:
-                yield self._skipped(trace_id, spans, TraceSkipReason.SPAN_INVALID)
-            else:
-                yield self._project(trace_id, spans)
+            yield self._project(trace_id, spans, skip_reason=invalid.get(trace_id))
 
     def adapter_metadata(self) -> AdapterMetadata:
         from whatifd_phoenix import __version__ as package_version
@@ -349,8 +349,18 @@ class PhoenixTraceSource:
             cluster_key=session_id if isinstance(session_id, str) else None,
         )
 
-    def _project(self, trace_id: str, spans: list[dict[str, object]]) -> RawTrace:
+    def _project(
+        self,
+        trace_id: str,
+        spans: list[dict[str, object]],
+        *,
+        skip_reason: TraceSkipReason | None = None,
+    ) -> RawTrace:
         roots = [span for span in spans if span.get(_ATTR_PARENT_ID) in (None, "")]
+        if skip_reason is not None:
+            return self._skipped(
+                trace_id, spans, skip_reason, roots[0] if len(roots) == 1 else None
+            )
         if len(roots) != 1:
             reason = TraceSkipReason.ROOT_AMBIGUOUS if roots else TraceSkipReason.ROOT_MISSING
             return self._skipped(trace_id, spans, reason)

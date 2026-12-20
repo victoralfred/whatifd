@@ -5,13 +5,16 @@ from __future__ import annotations
 import base64
 import os
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import datetime
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from langfuse.api import LangfuseAPI
 from whatifd.adapters.protocols import TraceSkipReason, TraceSourceError
 from whatifd.config import SourceConfig
+from whatifd.types.sensitive import Sensitive
 
 from whatifd_langfuse import LangfuseTraceSource
 
@@ -40,7 +43,7 @@ def _page(*spans: dict[str, object], cursor: str | None = None) -> httpx.Respons
 
 
 @pytest.fixture
-def wire() -> Iterator[tuple[LangfuseAPI, list[httpx.Response], list[httpx.Request]]]:
+def connection() -> Iterator[tuple[httpx.Client, list[httpx.Response], list[httpx.Request]]]:
     responses: list[httpx.Response] = []
     requests: list[httpx.Request] = []
 
@@ -53,13 +56,19 @@ def wire() -> Iterator[tuple[LangfuseAPI, list[httpx.Response], list[httpx.Reque
         return responses.pop(0)
 
     with httpx.Client(transport=httpx.MockTransport(handle)) as client:
-        api = LangfuseAPI(
-            base_url="https://langfuse.invalid",
-            username="pk-fixture",
-            password="sk-fixture",
-            httpx_client=client,
-        )
-        yield api, responses, requests
+        yield client, responses, requests
+
+
+@pytest.fixture
+def wire(connection) -> tuple[LangfuseAPI, list[httpx.Response], list[httpx.Request]]:
+    client, responses, requests = connection
+    api = LangfuseAPI(
+        base_url="https://langfuse.invalid",
+        username="pk-fixture",
+        password="sk-fixture",
+        httpx_client=client,
+    )
+    return api, responses, requests
 
 
 @pytest.fixture
@@ -224,8 +233,6 @@ def test_repeated_cursor_rejects_the_snapshot(wire, source) -> None:
 
 
 def test_observation_budget_never_emits_a_partial_trace(wire, source) -> None:
-    from dataclasses import replace
-
     wire[1].append(_page(_span("root"), cursor="more"))
     with pytest.raises(TraceSourceError) as caught:
         next(replace(source, max_observations=1, max_traces=1).iter_traces())
@@ -233,14 +240,19 @@ def test_observation_budget_never_emits_a_partial_trace(wire, source) -> None:
     assert wire[2][0].url.params["limit"] == "1"
 
 
-def test_standard_factory_uses_observations_v2(monkeypatch, wire) -> None:
-    from types import SimpleNamespace
-
+def test_standard_factory_constructs_the_installed_sdk_and_uses_observations_v2(
+    monkeypatch, connection
+) -> None:
+    from langfuse import Langfuse
     from whatifd.adapters import build_trace_source
 
-    api, responses, requests = wire
+    transport, responses, requests = connection
     responses.append(_page(_span("root")))
-    monkeypatch.setattr("langfuse.Langfuse", lambda **kwargs: SimpleNamespace(api=api))
+
+    def build_sdk(**kwargs):
+        return Langfuse(**kwargs, tracing_enabled=False, httpx_client=transport)
+
+    monkeypatch.setattr("langfuse.Langfuse", build_sdk)
     monkeypatch.setenv("LANGFUSE_HOST", "https://langfuse.invalid")
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-fixture")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-fixture")
@@ -250,6 +262,33 @@ def test_standard_factory_uses_observations_v2(monkeypatch, wire) -> None:
     [trace] = list(build_trace_source(cfg).iter_traces())
     assert trace.cohort == "failure"
     assert datetime.fromisoformat(requests[0].url.params["fromStartTime"]) == _START
+
+
+def test_classifier_sees_only_wrapped_io_and_no_raw_observations(wire, source) -> None:
+    wire[1].append(
+        _page(_span("root", userId="user-fixture", metadata={"user_id": "user-fixture"}))
+    )
+
+    def classify(trace):
+        assert isinstance(trace.input, Sensitive)
+        assert isinstance(trace.output, Sensitive)
+        assert isinstance(trace.user_id, Sensitive)
+        assert isinstance(trace.session_id, Sensitive)
+        assert isinstance(trace.metadata["user_id"], Sensitive)
+        assert not hasattr(trace, "observations")
+        return "baseline"
+
+    [trace] = list(replace(source, cohort_classifier=classify).iter_traces())
+    assert trace.skip_reason is None
+    assert trace.replay_context is not None
+
+
+def test_missing_legacy_sdk_surface_has_a_typed_diagnostic() -> None:
+    api = SimpleNamespace(trace=SimpleNamespace(delete=lambda: None))
+    source = LangfuseTraceSource(api=api, cohort_classifier=lambda _: "baseline", legacy=True)
+    with pytest.raises(TraceSourceError) as caught:
+        next(source.iter_traces())
+    assert caught.value.reason is TraceSourceError.Reason.LEGACY_UNAVAILABLE
 
 
 def test_dedicated_langfuse_read_only_smoke() -> None:
@@ -273,4 +312,4 @@ def test_dedicated_langfuse_read_only_smoke() -> None:
         )
         [trace] = list(source.iter_traces())
         assert trace.trace_id == settings["TRACE_ID"]
-        assert trace.skip_reason is None
+        assert trace.skip_reason is None, trace.skip_reason

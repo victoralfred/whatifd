@@ -42,7 +42,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from whatifd.adapters.protocols import RawTrace, TraceSkipReason, TraceSource
+from whatifd.adapters.protocols import RawTrace, TraceSkipReason, TraceSource, TraceSourceError
 from whatifd.cache.summary import CacheSummary
 from whatifd.config import SelectionConfig
 from whatifd.decision.failure_codes import make_failure_record
@@ -152,11 +152,20 @@ def _run_pipeline(
         runtime = replace(runtime, selection_seed=selection.seed)
     try:
         raw_traces, selection_findings = select_traces(trace_source.iter_traces(), selection)
-    except SelectionError as exc:
-        failure = make_failure_record(exc.code, id=exc.code, message=str(exc), details=exc.details)
+    except (SelectionError, TraceSourceError) as exc:
+        details: dict[str, JsonPrimitive]
+        if isinstance(exc, TraceSourceError):
+            code = "source_snapshot_unavailable"
+            message = f"Trace source {exc.reason.value}"
+            details = {"reason": exc.reason.name.lower()}
+            if type(exc.http_status) is int and 100 <= exc.http_status <= 599:
+                details["http_status"] = exc.http_status
+        else:
+            code, message, details = exc.code, str(exc), exc.details
+        failure = make_failure_record(code, id=code, message=message, details=details)
         finding = make_decision_finding(
             failure.code,
-            message=f"{exc} Selection stopped before replay.",
+            message=f"{message} Selection stopped before replay.",
             details=failure.details,
             derived_from_failures=[failure.id],
         )
@@ -326,7 +335,11 @@ def _evaluate_trace(
                 "trace_invalid",
                 id=failure_id,
                 trace_id=report_trace_id,
-                message="Trace source marked the selected trace unusable.",
+                message=(
+                    "Trace extends beyond the source window. Widen it to include complete spans."
+                    if reason == TraceSkipReason.WINDOW_INCOMPLETE
+                    else "Trace source marked the selected trace unusable."
+                ),
                 details={"cohort": trace.cohort, "reason": reason},
             ),
         )

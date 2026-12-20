@@ -93,6 +93,39 @@ def test_missing_phoenix_output_is_reported_without_replaying() -> None:
     assert "PRIVATE_PHOENIX" not in encode_report_v01(report).decode()
 
 
+def test_provider_snapshot_error_has_a_blocking_finding_and_fix_suggestion() -> None:
+    def traces():
+        yield StubTraceSpec("sample", "fixture", "original", cohort="baseline").to_raw_trace()
+        try:
+            raise RuntimeError("PRIVATE_PROVIDER_BODY")
+        except RuntimeError as err:
+            raise TraceSourceError(TraceSourceError.Reason.RATE_LIMITED, http_status=429) from err
+
+    def replay(_trace):
+        pytest.fail("replay started from a partial snapshot")
+
+    floor = TrustFloor()
+    policy = DecisionPolicy()
+    report = run_pipeline(
+        SimpleNamespace(iter_traces=traces),
+        delta_fn=replay,
+        floor=floor,
+        policy=policy,
+        runtime=_default_runtime(floor=floor, policy=policy),
+        methodology=_default_methodology(),
+        cache_summary=_default_cache_summary(),
+    )
+    [failure] = report.failures
+    assert report.verdict_state == "inconclusive"
+    assert failure.code == "source_snapshot_unavailable"
+    assert failure.details == {"reason": "rate_limited", "http_status": 429}
+    markdown = render_full_report(report)
+    assert "Retry after the provider's rate-limit window" in markdown
+    assert "Verify the next export is complete" in markdown
+    assert "PRIVATE_PROVIDER_BODY" not in markdown
+    assert "PRIVATE_PROVIDER_BODY" not in encode_report_v01(report).decode()
+
+
 def test_overlapping_runs_keep_separate_access_records() -> None:
     barrier = Barrier(2)
     before = len(_audit_log)

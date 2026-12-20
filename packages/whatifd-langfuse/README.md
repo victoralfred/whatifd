@@ -41,7 +41,7 @@ The default window is the 24 hours before the run. `whatifd fork` accepts timezo
 
 The adapter follows the cursor through the window before yielding any traces. That lets it collect child observations even when they arrive on later pages. It reads at most 50,000 observations by default and rejects a snapshot that exceeds the cap. `max_traces` limits the number of assembled traces emitted. Use a narrower window to reduce fetch volume. Programmatic `list_kwargs` supports `trace_id`, `user_id`, `session_id`, `environment`, and `expand_metadata`. Trace-wide filters retain child observations.
 
-The root's input and output are wrapped as `Sensitive[str]`. Trace tags drive cohort assignment and `sessionId` supplies the cluster key. A missing root, ambiguous root, incomplete parent chain, or missing root input/output marks the trace unusable.
+The root's input, output, and provider user and session identifiers are wrapped as `Sensitive[str]` in the Observations v2 classifier view. Trace tags drive cohort assignment and `sessionId` supplies the cluster key. A missing root, ambiguous root, incomplete parent chain, missing root input/output, or trace extending past the query window marks the trace unusable. Failed snapshot reads produce Inconclusive reports with a safe provider diagnostic and guidance before replay starts.
 
 For older self-hosted servers that still expose the legacy trace endpoints, Python callers can set `legacy=True` with SDK v4. The CLI and current SDK clients use Observations v2 by default.
 

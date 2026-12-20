@@ -74,6 +74,31 @@ class TestPipelineFailurePaths:
     """Cardinal #1: pipeline failures surface as structured
     `FailureRecord`s in `ReportV01.failures`, not as exceptions."""
 
+    def test_invalid_delta_is_excluded_from_programmatic_evidence(self) -> None:
+        fx = scenario_clean_ship()
+
+        def delta(trace):
+            return float("nan") if trace.trace_id == "f-00" else fx.delta_fn(trace)
+
+        report = run_pipeline(
+            fx.trace_source,
+            delta_fn=delta,
+            floor=TrustFloor(),
+            policy=DecisionPolicy(),
+            runtime=fx.runtime,
+            methodology=fx.methodology,
+            cache_summary=fx.cache_summary,
+        )
+
+        (failure,) = report.failures
+        assert failure.trace_id == "f-00"
+        assert failure.code == "scorer_invalid_output"
+        assert not failure.retryable
+        cohort = next(cohort for cohort in report.cohort_results if cohort.name == "failure")
+        assert cohort.selected == 20
+        assert cohort.scored == 19
+        assert cohort.unchanged_count == 6
+
     def test_delta_fn_exception_recorded_as_failure(self) -> None:
         # delta_fn raises on one specific trace; that trace lands in
         # ReportV01.failures with code='scorer_unavailable' (the

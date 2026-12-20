@@ -101,6 +101,8 @@ uv run whatifd fork --config whatifd.config.yaml
 
 Real Langfuse traces require `LANGFUSE_HOST` (or `LANGFUSE_BASE_URL`) + `LANGFUSE_PUBLIC_KEY` + `LANGFUSE_SECRET_KEY` in the environment. Real Inspect AI scoring is reachable from YAML via `scorer.score_fn: python:<module>:<attr>`.
 
+Before replay, `fork` applies each cohort’s limit and any exact `tag:<label>` filter. Set the time window at the source. See [cohort selection and score inputs](./docs/getting-started.md#selecting-cli-cohorts) for the sampling, source scan budget, and scorer contract.
+
 ## How it composes
 
 `whatifd` doesn't replace your tracer or your eval framework — it composes them into an experiment.

@@ -102,6 +102,14 @@ def render_full_report(report: ReportV01) -> str:
     if floor_section:
         sections.append(floor_section)
 
+    selection_messages = [
+        f"- {finding.message}"
+        for finding in report.decision_findings
+        if finding.code == "cohort_selection_applied"
+    ]
+    if selection_messages:
+        sections.append(["## Cohort selection", "", *selection_messages])
+
     sections.append(_suggested_next_steps_section(report))
     sections.append(_methodology_section(report.methodology))
     sections.append(_manifest_pointer())

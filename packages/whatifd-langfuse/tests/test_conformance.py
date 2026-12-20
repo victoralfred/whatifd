@@ -149,6 +149,15 @@ class TestLangfuseSpecificBehaviors:
     """Behaviors the generic harness doesn't cover — Langfuse-shape
     projection, pagination, and adapter-metadata sourcing."""
 
+    def test_preserves_source_tags_for_selection(self) -> None:
+        trace = _trace(0)
+        trace.metadata["tags"] = ["not-the-source-tag"]
+        source = LangfuseTraceSource(api=_FakeAPI([trace]), cohort_classifier=lambda _: "failure")
+
+        (raw_trace,) = source.iter_traces()
+
+        assert raw_trace.metadata["tags"] == ["failure"]
+
     def test_dict_input_serialized_deterministically(self) -> None:
         # Trace.input is typed Any; a dict input MUST project to the
         # same string across calls (cardinal #4 determinism for the

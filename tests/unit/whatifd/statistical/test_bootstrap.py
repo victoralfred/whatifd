@@ -17,7 +17,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from whatifd.statistical import BootstrapResult, paired_percentile_bootstrap
+from whatifd.statistical import BootstrapResult, paired_percentile_bootstrap, to_decimal_string
 
 
 class TestHappyPath:
@@ -101,6 +101,15 @@ class TestStructuralErrors:
     def test_empty_deltas_raises(self) -> None:
         with pytest.raises(ValueError, match="non-empty"):
             paired_percentile_bootstrap([], seed=42)
+
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+    def test_nonfinite_values_are_refused_at_both_statistical_boundaries(
+        self, value: float
+    ) -> None:
+        with pytest.raises(ValueError, match="finite"):
+            paired_percentile_bootstrap([0.0, value], seed=42)
+        with pytest.raises(ValueError, match="finite"):
+            to_decimal_string(value)
 
     def test_zero_resamples_raises(self) -> None:
         with pytest.raises(ValueError, match="resamples must be >= 1"):

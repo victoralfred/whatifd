@@ -29,6 +29,25 @@ A whatifd run has six inputs:
 
 You hand all six to `run_pipeline`; you get a `ReportV01` back with `verdict_state ∈ {"ship", "dont_ship", "inconclusive"}`.
 
+## Selecting CLI cohorts
+
+```yaml
+selection:
+  failure_cohort: { limit: 20, filter: "tag:incident-2026-04" }
+  baseline_cohort: { limit: 20 }
+  seed: 42
+  max_source_traces: 10000
+```
+
+`fork` selects only the configured cohorts before replaying or scoring. Omit `failure_cohort` for `regression_check`. Options apply to the snapshot emitted by your trace source.
+
+- `filter` optionally matches an exact, case-sensitive label in `RawTrace.metadata["tags"]`. Traces without a matching tag are excluded. Other expression formats are rejected at config load. Tag labels and cohort assignment are separate. A filter cannot reassign a trace to another cohort.
+- The failure cohort takes the first matching traces in source order. The baseline uses seeded reservoir sampling across the complete source snapshot. It chooses the same sample given the same input order and seed. Both cohorts replay in source order, up to their respective limits. Set a limit large enough to meet the trust floor if you intend to get a verdict.
+- `max_source_traces` defaults to 10,000 emitted traces. A run reads at most one extra trace to detect that the source exceeded the budget. It returns an Inconclusive report before replay if the snapshot is too large. Configure the query, time window, and any request or span limits at the source, particularly for providers that assemble spans before yielding a trace.
+- The Markdown and JSON report matched and selected counts, the selection method and the cap. `runtime.selection_seed` records the seed. Each JSON selection finding includes a SHA-256 digest of the canonical JSON array of selected IDs in replay order, so a reviewer with the source snapshot can verify membership without putting the ID list in the report.
+
+Programmatic callers can supply `selection=SelectionConfig(...)`. With `selection` omitted, `run_pipeline` treats the incoming iterator as an already selected source.
+
 ## Minimal example (programmatic, works today)
 
 This script runs the pipeline end-to-end against the in-tree synthetic stub adapter, with a deterministic `delta_fn`. It produces a Ship verdict on this fixture and writes the JSON report.
@@ -199,6 +218,8 @@ with open("report.json", "wb") as fh:
 
 Replace the deterministic `delta_fn` above with a closure over a real `Scorer`. Pattern from `tests/integration/test_real_adapters.py`:
 
+For `fork` and for `run_pipeline`, the decision layer expects a finite paired delta in `[-1, 1]`: candidate score minus original score on the same `[0, 1]` scale. A custom scorer should compare the two outputs under the same rubric or subtract their normalized scores. A standalone candidate score has different semantics. Invalid numeric results become `scorer_invalid_output` records and do not count as scored traces.
+
 ```python
 from whatifd.contract import ReplayOutput, ScoreCase, TraceInput, TraceOutput
 from whatifd_inspect_ai import InspectAIScorer
@@ -208,7 +229,7 @@ scorer = InspectAIScorer(
     judge_provider="anthropic",
     judge_model_id="claude-opus-4-7",
     rubric_id="faithfulness-v1",
-    rubric_text="Score 0-1 by faithfulness to the original output...",
+    rubric_text="Compare faithfulness on the same 0–1 scale; return candidate minus original.",
 )
 
 

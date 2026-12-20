@@ -193,6 +193,10 @@ class LangfuseTraceSource:
         # through unwrapped metadata is a deployment misconfiguration
         # this adapter does not catch — it follows the documented
         # Langfuse semantics.
+        metadata = dict(trace.metadata or {})
+        tags = getattr(trace, "tags", None)
+        if isinstance(tags, (list, tuple)):
+            metadata["tags"] = [tag for tag in tags if isinstance(tag, str)]
         return RawTrace(
             trace_id=trace.id,
             cohort=self.cohort_classifier(trace),
@@ -206,7 +210,7 @@ class LangfuseTraceSource:
             # through. The model_validator on `RawTrace.metadata`
             # would surface the same violation, but doing the wrap
             # here produces the right shape directly.
-            metadata=wrap_pii_attributes(dict(trace.metadata or {})),
+            metadata=wrap_pii_attributes(metadata),
         )
 
 

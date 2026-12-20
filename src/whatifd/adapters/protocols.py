@@ -207,12 +207,11 @@ class RawTrace(BaseModel):
 class JudgeResult(BaseModel):
     """One scorer output. Projected from `ScoreCase` by `Scorer.score`.
 
-    `score` is a real-valued judgment in the scorer's native scale;
-    the decision pipeline converts to a paired `TraceDelta` via the
-    statistical types. `score is None` indicates a structural scoring
-    failure (e.g., judge returned malformed output) — the pipeline
-    surfaces it as a `FailureRecord` rather than substituting a
-    neutral value.
+    `score` carries the scorer's numeric result. A scorer wired into
+    `whatifd fork` must return the paired delta (candidate minus original
+    on a shared [0, 1] scale), a finite value in [-1, 1]. `None` indicates
+    a structural scoring failure. The pipeline records missing or invalid
+    scores as failures rather than substituting a neutral value.
     """
 
     model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
@@ -221,9 +220,8 @@ class JudgeResult(BaseModel):
     score: float | None = Field(
         ...,
         description=(
-            "Native-scale score, or `None` to signal structural scoring "
-            "failure (cardinal #1; surfaces as FailureRecord, not a "
-            "substituted value)."
+            "Numeric scorer result. Fork requires a finite paired delta in [-1, 1]. "
+            "None signals a structural scoring failure."
         ),
     )
     rationale: Sensitive[str] = Field(

@@ -69,6 +69,13 @@ class TestConstruction:
         assert cfg.timeouts.replay_seconds == 60.0
         assert cfg.reporting.profile == "default"
 
+    @pytest.mark.parametrize("value", ["", "tag:", "tag: incident", "score-below:0.6"])
+    def test_unsupported_selection_filter_is_rejected(self, value: str) -> None:
+        config = _minimal_config_dict()
+        config["selection"]["failure_cohort"]["filter"] = value
+        with pytest.raises(ValidationError, match=r"selection\.failure_cohort\.filter"):
+            WhatifConfig(**config)
+
 
 # ---------------------------------------------------------------------------
 # Strict mode (extra="forbid") at every level

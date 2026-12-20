@@ -83,6 +83,14 @@ _REGISTRY_BUILDER: dict[str, FailureCodeSpec] = {
             "malformed tool calls, missing required fields)."
         ),
     ),
+    # ----- selection stage ------------------------------------------------
+    "selection_scan_limit_exceeded": FailureCodeSpec(
+        stage="selection",
+        default_scope="run",
+        required_details=("limit",),
+        retryable_default=False,
+        description="The source snapshot exceeded its trace scan budget before selection completed.",
+    ),
     # ----- replay stage ---------------------------------------------------
     "tool_cache_miss": FailureCodeSpec(
         stage="replay",

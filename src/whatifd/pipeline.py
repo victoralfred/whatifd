@@ -38,16 +38,19 @@ signature is the stable contract.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from whatifd.adapters.protocols import RawTrace, TraceSource
 from whatifd.cache.summary import CacheSummary
+from whatifd.config import SelectionConfig
 from whatifd.decision.failure_codes import make_failure_record
+from whatifd.decision.finding_codes import make_decision_finding
 from whatifd.decision.floor import compute_cohort_floor_failures
 from whatifd.decision.verdict import compute_verdict
 from whatifd.replay.closure_errors import _ReplayStageError, _ScorerStructuralError
 from whatifd.report.models_v01 import ReportV01
 from whatifd.report.projection import project_to_report_v01
+from whatifd.selection import SelectionScanLimitError, select_traces
 from whatifd.statistical import (
     BOOTSTRAP_CI_LEVEL,
     BOOTSTRAP_RESAMPLES,
@@ -57,10 +60,12 @@ from whatifd.statistical import (
 )
 from whatifd.types.cohort import CIUnavailableReason, CohortResult
 from whatifd.types.failure import FailureRecord
+from whatifd.types.finding import DecisionFinding
 from whatifd.types.manifest import RunManifest
 from whatifd.types.policy import DecisionPolicy, TrustFloor
 from whatifd.types.primitives import DecimalString
 from whatifd.types.statistical import MethodologyDisclosure
+from whatifd.types.verdict import Inconclusive
 
 # Phase E.2 statistical-layer constants (BOOTSTRAP_SEED,
 # BOOTSTRAP_RESAMPLES, BOOTSTRAP_CI_LEVEL) live in
@@ -79,17 +84,6 @@ class _CohortBuckets:
     deltas: tuple[float, ...]
 
 
-# Phase 9A.1 emits `scorer_unavailable` when `delta_fn` raises:
-# delta_fn IS the scoring step in the 9A.1 shortcut (real paired
-# scoring through the stub's Scorer is Phase 9A.2+ work that needs
-# a Runner in scope), so the registered `score`-stage code with
-# transient-error semantics is the right fit. Phase 9A.4 routes
-# this through `make_failure_record` so the registry is the single
-# source of truth — no more `delta_fn_raised` literal that bypassed
-# the registry validation.
-_PIPELINE_SCORER_FAILURE_CODE = "scorer_unavailable"
-
-
 def run_pipeline(
     trace_source: TraceSource,
     *,
@@ -99,17 +93,45 @@ def run_pipeline(
     runtime: RunManifest,
     methodology: MethodologyDisclosure,
     cache_summary: CacheSummary,
+    selection: SelectionConfig | None = None,
 ) -> ReportV01:
     """Drive the pipeline end-to-end and return a `ReportV01`.
 
-    The entry point is adapter-agnostic: any concrete `TraceSource`
-    that satisfies the Phase 4A.1 protocol works. v0.1 callers pass
-    the synthetic stub from `whatifd.adapters.stub`; Phase 9B will
-    pass real Langfuse / Inspect AI adapters through the same
-    function.
+    `delta_fn` returns candidate minus original on a shared [0, 1]
+    score scale. `selection=None` accepts an already selected source;
+    the CLI always passes the configured selection.
     """
-    raw_traces = list(trace_source.iter_traces())
-    buckets, delta_failures = _bucket_by_cohort(raw_traces, delta_fn=delta_fn)
+    selection_findings: list[DecisionFinding] = []
+    if selection is None:
+        raw_traces = list(trace_source.iter_traces())
+    else:
+        runtime = replace(runtime, selection_seed=selection.seed)
+        try:
+            raw_traces, selection_findings = select_traces(trace_source.iter_traces(), selection)
+        except SelectionScanLimitError as exc:
+            failure = make_failure_record(
+                "selection_scan_limit_exceeded",
+                id="selection-scan-limit",
+                message=str(exc),
+                details={"limit": exc.limit},
+            )
+            finding = make_decision_finding(
+                failure.code,
+                message=f"{exc} Selection stopped before replay.",
+                details=failure.details,
+                derived_from_failures=[failure.id],
+            )
+            return project_to_report_v01(
+                Inconclusive(cohort_results=[], findings=[finding], blocking_findings=[finding]),
+                failures=[failure],
+                cache_summary=cache_summary,
+                methodology=methodology,
+                runtime=runtime,
+            )
+
+    buckets, delta_failures = _bucket_by_cohort(
+        raw_traces, delta_fn=delta_fn, scorer_id=methodology.judge.scorer
+    )
     cohort_results = tuple(
         _cohort_result_from_bucket(b, policy=policy, floor=floor) for b in buckets
     )
@@ -124,6 +146,8 @@ def run_pipeline(
         policy,
         experiment_shape=runtime.experiment_shape,
     )
+    if selection_findings:
+        verdict = replace(verdict, findings=[*verdict.findings, *selection_findings])
     return project_to_report_v01(
         verdict,
         failures=delta_failures,
@@ -137,6 +161,7 @@ def _bucket_by_cohort(
     traces: Iterable[RawTrace],
     *,
     delta_fn: Callable[[RawTrace], float],
+    scorer_id: str,
 ) -> tuple[tuple[_CohortBuckets, ...], list[FailureRecord]]:
     """Group traces by `cohort` field and compute the per-trace
     delta for each. Skipped traces (`skip_reason is not None`) are
@@ -157,52 +182,32 @@ def _bucket_by_cohort(
         if rt.skip_reason is not None:
             continue
         try:
-            bucket_deltas.append(delta_fn(rt))
+            delta = delta_fn(rt)
+            if (
+                not isinstance(delta, (int, float))
+                or isinstance(delta, bool)
+                or not -1 <= delta <= 1
+            ):
+                raise _ScorerStructuralError(
+                    message="Expected a finite paired score delta in [-1, 1]."
+                )
+            bucket_deltas.append(delta)
         except Exception as exc:  # boundary catch; structured into FailureRecord per cardinal #1
-            # Construct via `make_failure_record` so the registry
-            # validates the code, supplies stage/scope defaults, and
-            # enforces the required-details contract. `provider` and
-            # `reason` are the registered required keys for
-            # `scorer_unavailable`; `exc_type` and the optional
-            # structured projections below are extension keys (extra
-            # keys allowed per cardinal #6 extension point).
+            code = "scorer_unavailable"
             details: dict[str, str] = {
-                # TODO(Phase 4B): replace the hardcoded "stub" with a
-                # real provider identifier sourced from the scorer
-                # adapter's `adapter_metadata().adapter_id`. Forensic
-                # reports under the real adapter MUST attribute scorer
-                # failures to the actual provider (e.g.,
-                # "inspect_ai", "anthropic") so the audit trail is
-                # accurate. The 9A.1 shortcut hardcodes "stub" because
-                # the pipeline doesn't yet receive the scorer in this
-                # scope; that wires in 9A.2+ / Phase 4B.
-                "provider": "stub",
+                "provider": scorer_id,
                 "reason": str(exc),
                 "exc_type": type(exc).__name__,
             }
-            # Phase 10.3 cardinal-#1 widening: project the typed
-            # exception attributes raised by the cli_pipeline
-            # closure into `details` so consumers read structured
-            # fields, not parsed strings. `isinstance` narrowing
-            # (NOT raw `getattr` duck-typing) so a third-party
-            # exception happening to carry an attribute by the same
-            # name is not silently promoted — failure classification
-            # is type-level per cardinal #1.
-            #
-            # `_ReplayStageError` / `_ScorerStructuralError` live in
-            # `whatifd.replay.closure_errors` (a neutral non-CLI
-            # module) so this isinstance branch doesn't import
-            # CLI-layer code from core. Import is at the file's
-            # top level (not inside this handler) so an import
-            # failure surfaces at module load — not silently per
-            # exception.
             if isinstance(exc, _ReplayStageError):
                 details["replay_code"] = exc.replay_code
             elif isinstance(exc, _ScorerStructuralError):
-                details["rationale_classification"] = exc.rationale_classification
+                code = "scorer_invalid_output"
+                if exc.rationale_classification is not None:
+                    details["rationale_classification"] = exc.rationale_classification
             failures.append(
                 make_failure_record(
-                    _PIPELINE_SCORER_FAILURE_CODE,
+                    code,
                     id=f"delta-fn-{rt.trace_id}",
                     message=f"delta_fn raised: {exc}",
                     trace_id=rt.trace_id,

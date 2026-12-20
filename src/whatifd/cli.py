@@ -500,7 +500,7 @@ def _run_fork_pipeline(
         # expect. Lazy import of canonical_json_bytes from the
         # serialization layer keeps the import surface clean.
         config_hash=_compute_config_hash(cfg),
-        selection_seed=42,
+        selection_seed=cfg.selection.seed,
         source=cfg.source.adapter,
         target=loaded_runner.reference,
         trust_floor=floor,
@@ -522,6 +522,7 @@ def _run_fork_pipeline(
             runtime=runtime,
             methodology=methodology,
             cache_summary=cache_summary,
+            selection=cfg.selection,
         )
     except Exception as exc:  # boundary catch; cardinal #1
         typer.echo(f"whatifd: pipeline error: {type(exc).__name__}: {exc}", err=True)

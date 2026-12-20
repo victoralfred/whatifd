@@ -22,6 +22,16 @@ Format per entry:
 
 ## Open cascades (must resolve before schema freeze)
 
+### Audit W01/W02 — selection and score validation at the pipeline boundary
+
+**Source decision** Apply the validated CLI selection to a bounded source snapshot before any replay. Keep the first matching failures and a seeded reservoir of matching baselines. The source owns query windows and span transport limits. An incomplete snapshot produces a run-scope selection failure and Inconclusive.
+
+**Report surface** Reuse the existing finding and failure shapes. Selection evidence includes effective counts, method and an ordered ID digest in finding details. The configured seed reaches `RunManifest`. The current schema constrains decimal strings to fixed-point values.
+
+**Scoring contract** Maintain the caller-supplied paired-delta API. Validate the finite `[-1, 1]` range before admitting an observation to cohort evidence. Invalid scores use the existing `scorer_invalid_output` registry entry with the scorer adapter identifier. Semantic correctness of the rubric, independent judge validation, and historical score provenance are separate work.
+
+**Verification** Regression tests exercise the normal CLI before and after the fixes, the programmatic pipeline, and finite numeric output boundaries.
+
 ### `exec:` runner lane — stdio NDJSON runner (`whatifd-exec/1`)
 
 **Source decision:** `docs/runner-contract-exec.md` (ACCEPTED spec, promoted 2026-06-13 in autopilot cycle 2; origin gap-bridge GAP-015 / H-09). A second `target.runner` scheme, `exec:<argv>`, runs the user's replay entry point as a child process speaking line-buffered NDJSON over stdin/stdout, so non-Python agents satisfy the runner contract without an SDK. v1 is `use-original`-only (no live tool calls); cache keying stays in core via a tool-lookup callback (never re-implemented in the guest).

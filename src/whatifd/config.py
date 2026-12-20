@@ -66,7 +66,7 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from whatifd.types.manifest import ExperimentShape
 from whatifd.types.primitives import JsonPrimitive
@@ -230,7 +230,18 @@ class CohortSelectionConfig(BaseModel):
     model_config = _STRICT
 
     limit: int = Field(..., ge=1)
-    filter: str | None = None
+    filter: str | None = Field(
+        None, description="Optional exact tag match in the form tag:<label>."
+    )
+
+    @field_validator("filter")
+    @classmethod
+    def _validate_filter(cls, value: str | None) -> str | None:
+        if value is not None:
+            prefix, _, label = value.partition(":")
+            if prefix != "tag" or not label or label != label.strip():
+                raise ValueError("use an exact tag filter like 'tag:incident-2026-04', or omit it")
+        return value
 
 
 class SelectionConfig(BaseModel):
@@ -249,6 +260,12 @@ class SelectionConfig(BaseModel):
 
     failure_cohort: CohortSelectionConfig | None = None
     baseline_cohort: CohortSelectionConfig
+    seed: int = 42
+    max_source_traces: int = Field(
+        10_000,
+        ge=1,
+        description="Abort selection if the source emits more traces than this budget.",
+    )
 
 
 class ChangeConfig(BaseModel):

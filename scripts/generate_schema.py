@@ -32,6 +32,7 @@ that isn't accompanied by a regenerate produces a failing CI.
 | Python                                | JSON Schema                                        |
 |---------------------------------------|----------------------------------------------------|
 | `str` / `NewType("X", str)`           | `{"type": "string"}`                               |
+| `DecimalString`                       | Fixed-point decimal string                         |
 | `int`                                 | `{"type": "integer"}`                              |
 | `float`                               | `{"type": "number"}`                               |
 | `bool`                                | `{"type": "boolean"}`                              |
@@ -69,6 +70,7 @@ from whatifd.report.models_v01 import (  # noqa: E402
     REPORT_SCHEMA_VERSION,
     ReportV01,
 )
+from whatifd.types.primitives import DecimalString  # noqa: E402
 
 _SCHEMA_DIR = _REPO_ROOT / "src" / "whatifd" / "report" / "schema"
 _SCHEMA_FILE = _SCHEMA_DIR / f"v{REPORT_SCHEMA_VERSION}.schema.json"
@@ -95,7 +97,10 @@ def _type_to_schema(tp: Any, defs: dict[str, dict[str, Any]]) -> dict[str, Any]:
     them. Returns a fragment suitable for use as a property value or
     a `oneOf` arm.
     """
-    # Unwrap NewType to its supertype for schema purposes.
+    if tp is DecimalString:
+        return {"type": "string", "pattern": r"^-?[0-9]+(?:\.[0-9]+)?$"}
+
+    # Unwrap other NewTypes to their supertypes for schema purposes.
     super_tp = _newtype_supertype(tp)
     if super_tp is not None:
         return _type_to_schema(super_tp, defs)

@@ -41,6 +41,7 @@ stays unchanged either way.
 
 from __future__ import annotations
 
+import math
 import random
 import statistics
 from collections.abc import Sequence
@@ -93,6 +94,7 @@ def paired_percentile_bootstrap(
     Raises `ValueError` on:
     - empty `deltas` (caller must filter; bootstrap on zero samples
       is undefined),
+    - non-finite deltas,
     - `resamples < 1`,
     - `ci_level not in (0, 1)`.
 
@@ -123,6 +125,8 @@ def paired_percentile_bootstrap(
     """
     if not deltas:
         raise ValueError("paired_percentile_bootstrap: deltas must be non-empty")
+    if not all(math.isfinite(delta) for delta in deltas):
+        raise ValueError("paired_percentile_bootstrap: deltas must be finite")
     if resamples < 1:
         raise ValueError(f"paired_percentile_bootstrap: resamples must be >= 1, got {resamples}")
     if not (0.0 < ci_level < 1.0):

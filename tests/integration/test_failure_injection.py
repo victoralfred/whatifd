@@ -72,6 +72,7 @@ from ._fixtures import (
 _DETAILS_FOR_CODE: Mapping[str, Mapping[str, JsonPrimitive]] = {
     "trace_schema_mismatch": {"missing_field": "user_message"},
     "trace_invalid": {"reason": "empty user_message"},
+    "selection_scan_limit_exceeded": {"limit": 10_000},
     "tool_cache_miss": {"tool_name": "search"},
     "runner_timeout": {"timeout_seconds": 30},
     "runner_exception": {"exception_type": "RuntimeError", "message": "boom"},

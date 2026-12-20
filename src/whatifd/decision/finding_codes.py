@@ -75,6 +75,13 @@ class FindingCodeSpec:
 
 _REGISTRY_BUILDER: dict[str, FindingCodeSpec] = {
     # ----- info severity (no verdict impact) ------------------------------
+    "cohort_selection_applied": FindingCodeSpec(
+        severity="info",
+        message_template="{cohort}: selected {selected} of {matched} matching traces by {method}",
+        required_details=("cohort", "selected", "matched", "method"),
+        derived_from_failures_expectation="never",
+        description="Reports the effective cohort selection over the completed source snapshot.",
+    ),
     "improvement_observed": FindingCodeSpec(
         severity="info",
         message_template=(
@@ -144,6 +151,13 @@ _REGISTRY_BUILDER: dict[str, FindingCodeSpec] = {
         ),
     ),
     # ----- blocks_all severity (Inconclusive) -----------------------------
+    "selection_scan_limit_exceeded": FindingCodeSpec(
+        severity="blocks_all",
+        message_template="source snapshot exceeded selection.max_source_traces ({limit})",
+        required_details=("limit",),
+        derived_from_failures_expectation="always",
+        description="The run stopped before replay because sampling a partial snapshot is unsafe.",
+    ),
     "cache_corruption_detected": FindingCodeSpec(
         severity="blocks_all",
         message_template="cache corruption detected at {cache_path}; verdict cannot be trusted",

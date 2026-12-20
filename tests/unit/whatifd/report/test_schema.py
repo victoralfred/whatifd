@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -216,6 +217,17 @@ class TestEncodedFixtureMatchesSchema:
         # three documented strings (cardinal #2 contract).
         verdict_enum = schema["properties"]["verdict_state"]["enum"]
         assert encoded_ship_report["verdict_state"] in verdict_enum
+
+    @pytest.mark.parametrize("field", ["median_delta", "ci_lower", "ci_upper"])
+    def test_cohort_decimals_exclude_nonfinite_strings(
+        self, schema: dict, encoded_ship_report: dict, field: str
+    ) -> None:
+        variants = schema["$defs"]["CohortResult"]["properties"][field]["oneOf"]
+        pattern = next(variant["pattern"] for variant in variants if variant["type"] == "string")
+        for cohort in encoded_ship_report["cohort_results"]:
+            assert re.search(pattern, cohort[field])
+        for invalid in ("nan", "NaN", "inf", "-Infinity"):
+            assert re.search(pattern, invalid) is None
 
 
 class TestDataclassToSchemaPerFieldDeterminism:

@@ -32,6 +32,7 @@ soft warning, so the more visible category is the right pick.
 
 from __future__ import annotations
 
+import math
 import re
 import warnings
 from typing import NewType
@@ -73,8 +74,8 @@ def parse_decimal_string(value: DecimalString, *, field: FieldLabel) -> float:
 
     Returns: the parsed float value.
 
-    Raises: `InvariantViolationError` if `value` is not parseable as a
-    decimal. The underlying `ValueError` is chained via `__cause__`.
+    Raises: `InvariantViolationError` if `value` does not parse as a
+    finite number. A parsing `ValueError` is chained via `__cause__`.
     """
     try:
         result = float(value)
@@ -82,6 +83,10 @@ def parse_decimal_string(value: DecimalString, *, field: FieldLabel) -> float:
         raise InvariantViolationError(
             f"DecimalString must be parseable as a number; got {value!r} (field={field!r})"
         ) from e
+    if not math.isfinite(result):
+        raise InvariantViolationError(
+            f"DecimalString must be finite; got {value!r} (field={field!r})"
+        )
 
     if not _CANONICAL_DECIMAL_RE.match(value):
         warnings.warn(

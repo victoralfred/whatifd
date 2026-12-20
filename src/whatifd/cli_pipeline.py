@@ -225,10 +225,7 @@ def build_delta_fn(
                     f"(classification={judge.rationale.classification!r})"
                 ),
             )
-        # `judge.score` is float | None; the None branch raised, so
-        # narrow.
-        score = judge.score
-        return float(score)
+        return judge.score
 
     # Document the closure's runner-shape on the returned callable
     # so a future debugger / tracer that inspects the function can

@@ -12,6 +12,8 @@ Pulls `whatifd` and `inspect-ai>=0.3.216,<0.4` (industry-standard library pinnin
 
 ## Usage
 
+When using this adapter with `whatifd fork`, return a `Score` whose `value` is the candidate-minus-original delta on a common `[0, 1]` rubric. The decision pipeline rejects values outside `[-1, 1]`, including NaN and infinity. Use both outputs to compute the delta.
+
 ```python
 from inspect_ai.scorer import Score, Target
 from inspect_ai.solver import TaskState
@@ -32,7 +34,7 @@ def score_fn(case: ScoreCase) -> Score:
         output=...,  # ModelOutput from case.replayed_output.text
     )
     target = Target(case.original_output.text)
-    return my_inspect_scorer(state, target)
+    return my_paired_inspect_scorer(state, target)  # Score(value=candidate_score - original_score)
 
 
 scorer = InspectAIScorer(
@@ -40,7 +42,7 @@ scorer = InspectAIScorer(
     judge_provider="anthropic",
     judge_model_id="claude-opus-4-7",
     rubric_id="faithfulness-v1",
-    rubric_text="Score 0-1 by faithfulness to the original output...",
+    rubric_text="Compare faithfulness on the same 0–1 scale; return candidate minus original.",
     scoring_parameters={"temperature": 0.0, "max_tokens": 256},
 )
 

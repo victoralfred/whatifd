@@ -11,14 +11,18 @@ end-to-end, not just compiles.
 
 from __future__ import annotations
 
+import json
 import sys
 import textwrap
 import types
 from pathlib import Path
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
+import whatifd.adapters
+from whatifd.adapters.stub import StubTraceSource, StubTraceSpec
 from whatifd.cli import EXIT_INCONCLUSIVE_OR_SETUP_FAILURE, app
 from whatifd.contract import ReplayConfig, ReplayOutput, ToolCache, TraceInput
 
@@ -72,6 +76,180 @@ def _write_config(tmp_path: Path) -> Path:
     path = tmp_path / "whatifd.config.yaml"
     path.write_text(cfg, encoding="utf-8")
     return path
+
+
+def _patch_source(monkeypatch: pytest.MonkeyPatch, *, baseline: int, failure: int = 0) -> None:
+    specs = [
+        StubTraceSpec(f"{cohort}-{i}", f"fixture {cohort} {i}", "original", cohort=cohort)
+        for cohort, size in (("baseline", baseline), ("failure", failure))
+        for i in range(size)
+    ]
+    monkeypatch.setattr(whatifd.adapters, "build_trace_source", lambda _cfg: StubTraceSource(specs))
+
+
+def _fork_json(tmp_path: Path, cfg_path: Path) -> tuple[int, dict]:
+    report_path = tmp_path / "verdict.json"
+    result = CliRunner().invoke(
+        app,
+        [
+            "fork",
+            "--config",
+            str(cfg_path),
+            "--output-json",
+            str(report_path),
+            "--output-md",
+            str(tmp_path / "verdict.md"),
+        ],
+    )
+    assert report_path.is_file(), (result.output, result.exception)
+    return result.exit_code, json.loads(report_path.read_text(encoding="utf-8"))
+
+
+def test_fork_applies_each_cohort_limit_before_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_source(monkeypatch, baseline=8, failure=9)
+    replayed: list[str] = []
+
+    def run(trace_input: TraceInput, config: ReplayConfig, tool_cache: ToolCache) -> ReplayOutput:
+        replayed.append(trace_input.user_message)
+        return ReplayOutput(text="candidate")
+
+    monkeypatch.setattr(sys.modules[_RUNNER_FIXTURE_MODULE], "run", run)
+    cfg_path = _write_config(tmp_path)
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    cfg["selection"]["failure_cohort"]["limit"] = 6
+    cfg["selection"]["seed"] = 23
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+    _, report = _fork_json(tmp_path, cfg_path)
+    counts = {cohort["name"]: cohort["selected"] for cohort in report["cohort_results"]}
+    assert counts == {"baseline": 5, "failure": 6}
+    assert sum("baseline" in message for message in replayed) == 5
+    assert [message for message in replayed if "failure" in message] == [
+        f"fixture failure {i}" for i in range(6)
+    ]
+    assert report["runtime"]["selection_seed"] == 23
+    baseline, failure = [
+        finding["details"]
+        for finding in report["decision_findings"]
+        if finding["code"] == "cohort_selection_applied"
+    ]
+    assert (baseline["matched"], failure["matched"]) == (8, 9)
+    assert len(baseline["selected_ids_sha256"]) == 64
+
+    first_replays = replayed[:]
+    replayed.clear()
+    _, same_report = _fork_json(tmp_path, cfg_path)
+    assert replayed == first_replays
+    assert same_report["decision_findings"] == report["decision_findings"]
+
+
+def test_fork_applies_tag_filter_before_limit_and_floor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    traces = [
+        StubTraceSpec(f"baseline-{i}", f"fixture {i}", "original", cohort="baseline").to_raw_trace()
+        for i in range(8)
+    ]
+    for i, trace in enumerate(traces):
+        trace.metadata["tags"] = ["fixture-match" if i >= 6 else "other"]
+    source = types.SimpleNamespace(iter_traces=lambda: iter(traces))
+    monkeypatch.setattr(whatifd.adapters, "build_trace_source", lambda _cfg: source)
+
+    cfg_path = _write_config(tmp_path)
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    cfg["experiment_shape"] = "regression_check"
+    del cfg["selection"]["failure_cohort"]
+    cfg["selection"]["baseline_cohort"] = {"limit": 5, "filter": "tag:fixture-match"}
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+    exit_code, report = _fork_json(tmp_path, cfg_path)
+    assert exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
+    (cohort,) = report["cohort_results"]
+    assert cohort["selected"] == 2
+    assert cohort["scored"] == 2
+
+    cfg["selection"]["baseline_cohort"]["filter"] = "tag:absent"
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    exit_code, report = _fork_json(tmp_path, cfg_path)
+    assert exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
+    assert report["cohort_results"] == []
+    assert any(
+        finding["code"] == "required_cohort_absent" for finding in report["decision_findings"]
+    )
+
+
+def test_fork_aborts_over_budget_source_before_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    observed: list[int] = []
+
+    def traces():
+        for i in range(10):
+            observed.append(i)
+            yield StubTraceSpec(f"b-{i}", "fixture", "original", cohort="baseline").to_raw_trace()
+
+    def run(*_args):
+        pytest.fail("replay started before selection completed")
+
+    monkeypatch.setattr(
+        whatifd.adapters,
+        "build_trace_source",
+        lambda _cfg: types.SimpleNamespace(iter_traces=traces),
+    )
+    monkeypatch.setattr(sys.modules[_RUNNER_FIXTURE_MODULE], "run", run)
+    cfg_path = _write_config(tmp_path)
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    cfg["selection"]["max_source_traces"] = 5
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+    exit_code, report = _fork_json(tmp_path, cfg_path)
+    assert exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
+    assert observed == list(range(6))
+    assert report["cohort_results"] == []
+    (failure,) = report["failures"]
+    assert failure["code"] == "selection_scan_limit_exceeded"
+    assert failure["stage"] == "selection"
+    assert failure["details"] == {"limit": 5}
+
+
+@pytest.mark.parametrize("invalid", ["NaN", "Infinity", "-Infinity", "1.01"])
+def test_fork_rejects_invalid_paired_scores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, invalid: str
+) -> None:
+    _patch_source(monkeypatch, baseline=5)
+
+    def score(_case):
+        return types.SimpleNamespace(value=invalid, explanation="fixture")
+
+    monkeypatch.setattr(sys.modules[_RUNNER_FIXTURE_MODULE], "score", score, raising=False)
+    cfg_path = _write_config(tmp_path)
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    cfg["experiment_shape"] = "regression_check"
+    del cfg["selection"]["failure_cohort"]
+    cfg["scorer"] = {
+        "adapter": "inspect_ai",
+        "score_fn": f"python:{_RUNNER_FIXTURE_MODULE}:score",
+        "judge_provider": "test-judge-provider",
+        "judge_model_id": "test-judge",
+        "rubric_id": "test-rubric",
+        "rubric_text": "Return a normalized paired score delta.",
+    }
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+    exit_code, report = _fork_json(tmp_path, cfg_path)
+    assert exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
+    assert report["verdict_state"] == "inconclusive"
+    (cohort,) = report["cohort_results"]
+    assert cohort["selected"] == 5
+    assert cohort["scored"] == 0
+    assert cohort["unchanged_count"] == 0
+    assert cohort["median_delta"] is None
+    assert cohort["ci_computable"] is False
+    assert len(report["failures"]) == 5
+    assert {failure["code"] for failure in report["failures"]} == {"scorer_invalid_output"}
+    assert {failure["details"]["provider"] for failure in report["failures"]} == {"inspect_ai"}
 
 
 def test_whatif_fork_e2e_setup_failure_no_traces(

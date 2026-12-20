@@ -14,6 +14,8 @@ in Phase E.3 will use the same helper.
 
 from __future__ import annotations
 
+import math
+
 from whatifd.types.primitives import DecimalString
 
 
@@ -25,18 +27,16 @@ def to_decimal_string(value: float, precision: int = 3) -> DecimalString:
     different precision (e.g., a probability surface that needs
     4-5 decimal places) override explicitly.
 
-    Cardinal #1: a negative `precision` raises `ValueError`. The
-    underlying `f"{x:.{n}f}"` would itself raise on negative `n`,
-    but the message is unstructured (`ValueError: Precision not
-    allowed in integer format specifier` or similar); converting
-    to a named guard at the helper boundary gives an actionable
-    error.
+    Non-finite values and negative precision raise `ValueError` so
+    `nan` and `inf` cannot be emitted as decimal strings.
 
     Cardinal #4: the wire shape is the deterministic surface.
     Floats produced by the bootstrap or any other statistical
     function MUST round-trip through this helper before crossing
     into a `CohortResult` / `ReportV01` field.
     """
+    if not math.isfinite(value):
+        raise ValueError("to_decimal_string requires a finite value")
     if precision < 0:
         raise ValueError(
             f"to_decimal_string: precision must be >= 0, got {precision}. "

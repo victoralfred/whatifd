@@ -59,6 +59,16 @@ class FixSuggestion:
 
 
 _REGISTRY_BUILDER: dict[str, FixSuggestion] = {
+    "selection_scan_limit_exceeded": FixSuggestion(
+        finding_code="selection_scan_limit_exceeded",
+        summary="The source snapshot exceeded its scan budget.",
+        steps=(
+            "Narrow the time window or query at the trace source so the full snapshot fits.",
+            "If the broader snapshot is necessary, review the data and cost bounds before "
+            "raising `selection.max_source_traces` and rerunning.",
+        ),
+        description="A partial snapshot must not be used to select experiment cohorts.",
+    ),
     # ----- blocks_ship (DontShip) ----------------------------------------
     "baseline_regression_above_threshold": FixSuggestion(
         finding_code="baseline_regression_above_threshold",

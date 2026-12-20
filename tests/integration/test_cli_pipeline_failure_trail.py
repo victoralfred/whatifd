@@ -88,16 +88,7 @@ def _loaded(callable_: Any) -> LoadedRunner:
 
 
 def test_structured_trail_through_run_pipeline() -> None:
-    """End-to-end: `_ReplayStageError` and `_ScorerStructuralError`
-    surface as `FailureRecord` entries whose `details["exc_type"]`
-    distinguishes the two — even though the top-level `code` is
-    `scorer_unavailable` in both cases (v0.1 scope; Phase 11+
-    widens to per-stage codes).
-
-    A future refactor that removes the `type(exc).__name__`
-    capture in `pipeline.py:165` collapses the structured trail
-    and this test fails — exactly the regression coverage the
-    doctrine review flagged as missing."""
+    """Replay errors and missing scores retain their types and codes in the report."""
     specs = (
         [
             # 3 traces force replay failure (runner raises)
@@ -151,12 +142,10 @@ def test_structured_trail_through_run_pipeline() -> None:
         cache_summary=_default_cache_summary(),
     )
 
-    exc_types = {f.details.get("exc_type") for f in report.failures}
-    assert "_ReplayStageError" in exc_types, exc_types
-    assert "_ScorerStructuralError" in exc_types, exc_types
-    # v0.1 scope: top-level code collapses to scorer_unavailable;
-    # the structured distinction lives in details.exc_type.
-    assert all(f.code == "scorer_unavailable" for f in report.failures)
+    assert {(f.details.get("exc_type"), f.code) for f in report.failures} == {
+        ("_ReplayStageError", "scorer_unavailable"),
+        ("_ScorerStructuralError", "scorer_invalid_output"),
+    }
 
 
 def test_replay_stage_error_replay_code_reaches_failure_record() -> None:

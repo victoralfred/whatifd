@@ -94,6 +94,11 @@ class TestParseDecimalStringNonCanonicalWarns:
 
 
 class TestParseDecimalStringRaisesOnMalformed:
+    @pytest.mark.parametrize("value", ["nan", "inf", "-Infinity", "1e999"])
+    def test_raises_on_non_finite(self, value: str) -> None:
+        with pytest.raises(InvariantViolationError, match="must be finite"):
+            parse_decimal_string(DecimalString(value), field=_LABEL)
+
     def test_raises_on_non_numeric(self) -> None:
         with pytest.raises(InvariantViolationError, match="parseable as a number"):
             parse_decimal_string(DecimalString("not-a-number"), field=_LABEL)

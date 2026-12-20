@@ -42,13 +42,9 @@ class _ReplayStageError(Exception):
 
 
 class _ScorerStructuralError(Exception):
-    """Internal: `JudgeResult.score is None` (cardinal-#1) raised
-    so `run_pipeline`'s exception path captures it as a structured
-    `FailureRecord`. Carries the rationale's `classification` as
-    a typed attribute so downstream consumers attribute the
-    failure without parsing the message string."""
+    """Missing or invalid scorer output, recorded without its raw value."""
 
-    def __init__(self, *, rationale_classification: str, message: str) -> None:
+    def __init__(self, *, message: str, rationale_classification: str | None = None) -> None:
         super().__init__(message)
         self.rationale_classification = rationale_classification
 

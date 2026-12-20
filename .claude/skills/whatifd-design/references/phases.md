@@ -201,11 +201,13 @@ Per-cohort evaluation. Each required cohort is checked against:
 ```python
 FAILURE_CODE_REGISTRY = {
     "cache_miss": FailureCodeSpec(
-        stage="replay", scope="trace",
+        stage="replay",
+        scope="trace",
         required_details=["tool_name", "expected_args_hash"],
     ),
     "runner_timeout": FailureCodeSpec(
-        stage="replay", scope="trace",
+        stage="replay",
+        scope="trace",
         required_details=["timeout_seconds"],
     ),
     # ...

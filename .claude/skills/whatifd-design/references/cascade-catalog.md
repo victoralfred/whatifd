@@ -510,7 +510,7 @@ Each format is a pure function `(ReportV01) -> str`. Walkthrough-match tests aga
       trace_id: str
       cohort: str
       delta: DecimalString
-      original_excerpt: Sensitive[str]   # snippet, not full trace
+      original_excerpt: Sensitive[str]  # snippet, not full trace
       replayed_excerpt: Sensitive[str]
       judge_rationale: Sensitive[str]
   ```

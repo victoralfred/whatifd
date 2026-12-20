@@ -103,11 +103,11 @@ the runner side.
 class ToolSpan(BaseModel):
     model_config = ConfigDict(extra="allow")  # forward-compat with tracer attrs
 
-    name: str                              # tool name — structural, not sensitive
-    kind: str = "tool"                     # span kind (tool | retrieval | generation | ...)
-    tool_call_id: str | None = None        # for deterministic ToolCache keying
-    input: Sensitive[str] | None = None    # canonical-JSON of tool args, wrapped
-    output: Sensitive[str] | None = None   # canonical-JSON of tool result, wrapped
+    name: str  # tool name — structural, not sensitive
+    kind: str = "tool"  # span kind (tool | retrieval | generation | ...)
+    tool_call_id: str | None = None  # for deterministic ToolCache keying
+    input: Sensitive[str] | None = None  # canonical-JSON of tool args, wrapped
+    output: Sensitive[str] | None = None  # canonical-JSON of tool result, wrapped
     attributes: dict[str, Any] = Field(default_factory=dict)  # structural; PII-validated
 
     # mirrors RawTrace.metadata: reject unwrapped values at PII_ATTRIBUTE_KEYS

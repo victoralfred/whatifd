@@ -241,9 +241,8 @@ class DatadogTraceSource:
             trace_id = span.get(_ATTR_TRACE_ID)
             if not isinstance(trace_id, str) or not trace_id:
                 _log.debug(
-                    "DatadogTraceSource: span missing %s; skipping. span_id=%r",
+                    "DatadogTraceSource: span missing %s. Skipping.",
                     _ATTR_TRACE_ID,
-                    span.get("span_id"),
                 )
                 continue
             # Cardinal #5: pre-wrap input/output on EVERY span (not just the

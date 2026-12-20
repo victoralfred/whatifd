@@ -22,6 +22,14 @@ Format per entry:
 
 ## Open cascades (must resolve before schema freeze)
 
+### Audit W07/W08 — replay isolation and private evidence
+
+**Trust boundary** Keep credentialed providers and the harness on the trusted base. An immutable OCI image can run the replay protocol in a disposable, network-disabled container. Tool lookups use the recorded broker. Offline model inference may live inside the candidate image.
+
+**Publication** The reviewer uses base code. A separate job receives a validated verdict and checks the PR head before publishing a fixed summary. Environment secrets must be restricted to protected base branches.
+
+**Evidence** Fork reports use run-local trace references and allowlisted diagnostics. Sensitive-access provenance is scoped per run and propagated into replay threads. Reports are written atomically with owner-only permissions.
+
 ### Audit W05/W06 — independent units and ordered replay
 
 **Selection** Treat provider trace IDs as scoped to a single source snapshot. Remove duplicate replay payloads before cohort caps and reject conflicting identities. Where group IDs are present, keep the first eligible trace per cohort and group. The resulting evidence applies to representatives of independent groups. Require full group coverage for mixed snapshots and when explicitly configured.

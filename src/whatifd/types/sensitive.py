@@ -29,6 +29,10 @@ from __future__ import annotations
 
 import inspect
 import threading
+from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
@@ -76,29 +80,28 @@ class SensitiveUnwrap:
 
 
 class _AuditLog:
-    """In-process collector for `SensitiveUnwrap` records.
+    """Thread-safe collector that can be sealed at the end of a run."""
 
-    Thread-safe append; `drain()` returns and clears the buffer atomically.
-    A single module-level instance (`_audit_log`) is shared across the
-    process. Multi-run isolation in v0.1 relies on each run draining the
-    log into its own manifest before the next run begins; v0.2 may move
-    to a `contextvars.ContextVar` for stronger isolation if concurrent
-    runs become a real use case.
-    """
-
-    def __init__(self) -> None:
-        self._records: list[SensitiveUnwrap] = []
+    def __init__(self, maxlen: int | None = None) -> None:
+        self._records: deque[SensitiveUnwrap] = deque(maxlen=maxlen)
         self._lock = threading.Lock()
+        self._sealed = False
 
     def record(self, event: SensitiveUnwrap) -> None:
         with self._lock:
-            self._records.append(event)
+            if not self._sealed:
+                self._records.append(event)
 
     def drain(self) -> list[SensitiveUnwrap]:
         """Return and clear the accumulated audit records."""
         with self._lock:
-            records, self._records = self._records, []
+            records = list(self._records)
+            self._records.clear()
         return records
+
+    def seal(self) -> None:
+        with self._lock:
+            self._sealed = True
 
     def __len__(self) -> int:
         with self._lock:
@@ -106,7 +109,40 @@ class _AuditLog:
 
 
 # Module-private singleton; tests use drain() to reset between cases.
-_audit_log = _AuditLog()
+_audit_log = _AuditLog(maxlen=1024)
+_run_audit: ContextVar[_AuditLog | None] = ContextVar("whatifd_run_audit", default=None)
+
+_REPORTED_REASONS = frozenset(
+    {
+        "adapter: normalize the recorded replay input and output",
+        "selection: compare duplicate trace payloads within this snapshot",
+        "cli_pipeline.delta_fn: feed runner trace_input",
+        "cli_pipeline.delta_fn: build ScoreCase.original_output",
+        "cli_pipeline: restore recorded input context",
+        "replay.tool_cache.build: use-original tool output for replay",
+    }
+)
+_REPORTED_CLASSIFICATIONS = frozenset(
+    {
+        "user_content",
+        "user_message",
+        "original_response",
+        "user_input",
+        "judge_rationale",
+    }
+)
+
+
+@contextmanager
+def sensitive_unwrap_scope() -> Iterator[_AuditLog]:
+    """Record unwraps for a single run, including context-aware workers."""
+    audit = _AuditLog()
+    token = _run_audit.set(audit)
+    try:
+        yield audit
+    finally:
+        audit.seal()
+        _run_audit.reset(token)
 
 
 def _infer_caller(skip: int = 2) -> str:
@@ -207,13 +243,29 @@ class Sensitive(Generic[T]):
         (rare). The default uses `inspect.currentframe()` to identify
         the call site automatically.
         """
-        _audit_log.record(
-            SensitiveUnwrap(
-                classification=self.classification,
-                reason=reason,
-                location=location or _infer_caller(),
+        audit = _run_audit.get()
+        if audit is not None:
+            audit.record(
+                SensitiveUnwrap(
+                    classification=(
+                        self.classification
+                        if self.classification in _REPORTED_CLASSIFICATIONS
+                        else "sensitive_value"
+                    ),
+                    reason=reason if reason in _REPORTED_REASONS else "custom_sensitive_access",
+                    location=reason.partition(":")[0]
+                    if reason in _REPORTED_REASONS
+                    else "<custom>",
+                )
             )
-        )
+        else:
+            _audit_log.record(
+                SensitiveUnwrap(
+                    classification=self.classification,
+                    reason=reason,
+                    location=location or _infer_caller(),
+                )
+            )
         # Cast through `object.__getattribute__` to keep strict type
         # checkers happy: __slots__ + frozen-ish access. The runtime is
         # just attribute lookup.

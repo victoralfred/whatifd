@@ -56,6 +56,10 @@ streaming, not an agent runtime, and v1 deliberately excludes live tool calls
 
 ## 3. Scheme grammar and process model
 
+For CI that evaluates candidate code, use `target.runner: "oci:<immutable image ID or repository digest>"` and invoke `whatifd fork --require-isolated-runner`. The CLI starts each replay in a disposable, unprivileged Linux Docker container over the same stdio protocol. The image is provisioned separately. The worker starts with `--network=none`, a read-only root filesystem, bounded scratch space and process resources, and no host mounts or inherited evaluation credentials.
+
+The worker receives the configured trace input and replay overrides over stdio. Its only built-in broker capability is the recorded tool transcript. Package offline inference dependencies in the image when needed. The job still trusts Docker and the host kernel, and the image must contain no embedded credentials. The host trace source, scorer, and evaluation config are trusted code. Use `python:` and `exec:` for trusted local runners.
+
 ```yaml
 target:
   runner: "exec:./replay-agent --mode whatifd"   # argv split shell-style (POSIX rules; no shell interpolation)

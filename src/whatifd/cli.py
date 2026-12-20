@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import contextlib
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Annotated
 
 import typer
@@ -178,6 +179,10 @@ def fork(
             ),
         ),
     ] = False,
+    require_isolated_runner: Annotated[
+        bool,
+        typer.Option(help="Require a network-disabled OCI runner loaded by immutable image ID."),
+    ] = False,
 ) -> None:
     """Fork production traces, replay with the proposed change, emit
     a verdict. Exit code 0 = Ship, 1 = Don't Ship, 2 = Inconclusive
@@ -213,8 +218,21 @@ def fork(
         output_json=output_json,
         output_md=output_md,
         print_paths=print_paths,
+        require_isolated_runner=require_isolated_runner,
     )
     raise typer.Exit(code=exit_code)
+
+
+def _write_private_report(path: Path, data: bytes) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+        temp = Path(handle.name)
+        try:
+            handle.write(data)
+            handle.close()
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
 
 
 def _compute_config_hash(cfg: WhatifConfig) -> str:
@@ -260,6 +278,7 @@ def _run_fork_pipeline(
     output_json: Path | None = None,
     output_md: Path | None = None,
     print_paths: bool = False,
+    require_isolated_runner: bool = False,
 ) -> int:
     """Execute the fork pipeline (replay → score → decision →
     render) and return the appropriate exit code.
@@ -346,12 +365,22 @@ def _run_fork_pipeline(
     )
 
     started_at = datetime.datetime.now(datetime.UTC)
+    if require_isolated_runner and not cfg.target.runner.startswith("oci:"):
+        typer.echo("whatifd: setup failure: target.runner must use oci: isolation.", err=True)
+        return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
     try:
         trace_source = build_trace_source(cfg.source)
         scorer = build_scorer(cfg.scorer)
-        loaded_runner = load_runner(cfg.target.runner)
-    except (AdapterFactoryError, RunnerLoadError) as exc:
-        typer.echo(f"whatifd: setup failure: {exc}", err=True)
+        loaded_runner = load_runner(cfg.target.runner, require_isolation=require_isolated_runner)
+    except RunnerLoadError:
+        typer.echo(
+            "whatifd: setup failure: check target.runner and its configured runtime.", err=True
+        )
+        return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
+    except AdapterFactoryError:
+        typer.echo(
+            "whatifd: setup failure: check adapter config, dependencies, and credentials.", err=True
+        )
         return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
 
     delta_fn = build_delta_fn(
@@ -502,7 +531,7 @@ def _run_fork_pipeline(
         config_hash=_compute_config_hash(cfg),
         selection_seed=cfg.selection.seed,
         source=cfg.source.adapter,
-        target=loaded_runner.reference,
+        target=loaded_runner.reference.partition(":")[0],
         trust_floor=floor,
         decision_policy=policy,
         environment=EnvironmentFingerprint(
@@ -524,8 +553,10 @@ def _run_fork_pipeline(
             cache_summary=cache_summary,
             selection=cfg.selection,
         )
-    except Exception as exc:  # boundary catch; cardinal #1
-        typer.echo(f"whatifd: pipeline error: {type(exc).__name__}: {exc}", err=True)
+    except Exception:  # boundary catch; cardinal #1
+        typer.echo(
+            "whatifd: pipeline error while accessing the configured source or runner.", err=True
+        )
         return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
     finally:
         # A stateful runner (exec: lane) spawns its child lazily inside
@@ -542,11 +573,9 @@ def _run_fork_pipeline(
     # call-site sequencing for graph walk" pins this ordering.
     try:
         assert_no_unredacted_sensitive(report)
-    except Exception as exc:
+    except Exception:
         typer.echo(
-            f"whatifd: cardinal-#5 graph-walk failed: {exc}. This is a "
-            "structural defect — the report contains unwrapped "
-            "Sensitive[T] values. Refusing to serialize.",
+            "whatifd: report privacy validation failed. Artifacts were not written.",
             err=True,
         )
         return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
@@ -565,15 +594,12 @@ def _run_fork_pipeline(
     report_json_path = output_json or Path(f"./reports/whatifd-fork-{_date}.json")
     report_md_path = output_md or Path(f"./reports/whatifd-fork-{_date}.md")
     try:
-        report_json_path.parent.mkdir(parents=True, exist_ok=True)
-        report_md_path.parent.mkdir(parents=True, exist_ok=True)
-        report_json_path.write_bytes(encode_report_v01(report))
-        report_md_path.write_text(render_full_report(report), encoding="utf-8")
+        _write_private_report(report_json_path, encode_report_v01(report))
+        _write_private_report(report_md_path, render_full_report(report).encode("utf-8"))
     except OSError as exc:
         typer.echo(
-            f"whatifd: failed to write report artifacts "
-            f"(json={report_json_path}, md={report_md_path}): "
-            f"{type(exc).__name__}: {exc}. Check directory permissions and "
+            f"whatifd: failed to write report artifacts ({type(exc).__name__}). "
+            "Check directory permissions and "
             "available disk space.",
             err=True,
         )

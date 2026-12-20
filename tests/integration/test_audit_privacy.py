@@ -1,0 +1,133 @@
+"""Verify that fork artifacts keep diagnostics and access provenance separate."""
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from types import SimpleNamespace
+
+from whatifd_inspect_ai import InspectAIScorer
+from whatifd_phoenix import PhoenixTraceSource
+
+from whatifd.adapters.stub import StubTraceSource, StubTraceSpec
+from whatifd.contract import (
+    ReplayConfig,
+    ReplayOutput,
+    ScoreCase,
+    ToolCache,
+    TraceInput,
+    TraceOutput,
+)
+from whatifd.pipeline import run_pipeline
+from whatifd.render.markdown import render_full_report
+from whatifd.replay.kernel import replay_one_trace
+from whatifd.replay.result import ReplaySuccess
+from whatifd.serialization import encode_report_v01
+from whatifd.types.policy import DecisionPolicy, TrustFloor
+from whatifd.types.sensitive import Sensitive, _audit_log
+
+from ._fixtures import _default_cache_summary, _default_methodology, _default_runtime
+
+
+def _run(spec: StubTraceSpec, delta_fn):
+    floor = TrustFloor()
+    policy = DecisionPolicy()
+    return run_pipeline(
+        StubTraceSource([spec]),
+        delta_fn=delta_fn,
+        floor=floor,
+        policy=policy,
+        runtime=_default_runtime(floor=floor, policy=policy),
+        methodology=_default_methodology(),
+        cache_summary=_default_cache_summary(),
+    )
+
+
+def test_fork_report_does_not_expose_exception_messages_or_source_ids() -> None:
+    secret = "PRIVATE_PAYLOAD_FIXTURE"
+
+    def failed(trace):
+        raise RuntimeError(secret + trace.trace_id)
+
+    report = _run(StubTraceSpec(secret + "_ID", secret, secret, cohort="baseline"), failed)
+    encoded = encode_report_v01(report).decode()
+    assert secret not in encoded
+    assert secret not in render_full_report(report)
+    (failure,) = report.failures
+    assert failure.trace_id == "trace-1"
+    assert failure.details["exc_type"] == "RuntimeError"
+    assert failure.details["reason"] == "evaluation_failed"
+    assert report.runtime.sensitive_unwraps
+
+
+def test_overlapping_runs_keep_separate_access_records() -> None:
+    barrier = Barrier(2)
+    before = len(_audit_log)
+
+    def run(classification):
+        def replay_worker(trace_input, config, tool_cache):
+            barrier.wait(timeout=5)
+            Sensitive("value", classification).unwrap(
+                reason="PRIVATE_ACCESS_REASON",
+                location="PRIVATE_ACCESS_LOCATION",
+            )
+            return ReplayOutput(text="synthetic result")
+
+        def score(trace):
+            result = replay_one_trace(
+                trace_id=trace.trace_id,
+                cohort=trace.cohort,
+                trace_input=TraceInput(user_message="fixture"),
+                config=ReplayConfig(),
+                tool_cache=ToolCache(),
+                runner=replay_worker,
+                timeout_seconds=6,
+            )
+            assert isinstance(result, ReplaySuccess)
+            return 0.0
+
+        return _run(StubTraceSpec("id", "prompt", "output", cohort="baseline"), score)
+
+    with ThreadPoolExecutor(2) as executor:
+        left, right = executor.map(run, ["user_input", "judge_rationale"])
+    for report, expected in [(left, "user_input"), (right, "judge_rationale")]:
+        (custom,) = [
+            x for x in report.runtime.sensitive_unwraps if x.reason == "custom_sensitive_access"
+        ]
+        assert custom.classification == expected
+        assert b"PRIVATE_ACCESS" not in encode_report_v01(report)
+    assert len(_audit_log) == before
+
+
+def test_adapter_debug_logs_emit_labels_instead_of_payloads(caplog) -> None:
+    caplog.set_level("DEBUG")
+    secret = "PRIVATE_LOG_FIXTURE"
+    source = PhoenixTraceSource(
+        spans_provider=lambda: [
+            {"input.value": secret, "output.value": secret, "metadata": secret}
+        ],
+        cohort_classifier=lambda _: "baseline",
+    )
+    assert list(source.iter_traces()) == []
+
+    def failed(case):
+        raise RuntimeError(secret)
+
+    case = ScoreCase(
+        trace_id=secret,
+        cohort="baseline",
+        input=TraceInput(user_message=secret),
+        original_output=TraceOutput(text=secret),
+        replayed_output=ReplayOutput(text=secret),
+    )
+    for callback in (failed, lambda _: SimpleNamespace(value=secret, explanation=None)):
+        scorer = InspectAIScorer(
+            score_fn=callback,
+            judge_provider="fixture",
+            judge_model_id="fixture",
+            rubric_id="fixture",
+            rubric_text="fixture",
+        )
+        assert scorer.score(case).score is None
+    assert "span missing context.trace_id" in caplog.text
+    assert "score callback failed" in caplog.text
+    assert "did not contain a numeric result" in caplog.text
+    assert secret not in caplog.text

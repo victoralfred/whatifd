@@ -454,8 +454,8 @@ class ReportingConfig(BaseModel):
 class TimeoutsConfig(BaseModel):
     model_config = _STRICT
 
-    replay_seconds: float = Field(60.0, gt=0.0)
-    score_seconds: float = Field(30.0, gt=0.0)
+    replay_seconds: float = Field(60.0, gt=0.0, allow_inf_nan=False)
+    score_seconds: float = Field(30.0, gt=0.0, allow_inf_nan=False)
 
 
 # ---------------------------------------------------------------------------
@@ -737,11 +737,11 @@ def load_config(path: Path) -> WhatifConfig:
     motivated by a real user need.
     """
     if not path.exists():
-        raise ConfigFileError(f"config file not found: {path}")
+        raise ConfigFileError("config file not found")
     try:
         raw = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise ConfigFileError(f"cannot read config file {path}: {exc}") from exc
+    except (OSError, UnicodeError) as exc:
+        raise ConfigFileError("cannot read config file as UTF-8") from exc
 
     suffix = path.suffix.lower()
     if suffix in (".yaml", ".yml"):
@@ -752,21 +752,17 @@ def load_config(path: Path) -> WhatifConfig:
         try:
             data = yaml.safe_load(raw)
         except yaml.YAMLError as exc:
-            raise ConfigFileError(f"YAML parse error in {path}: {exc}") from exc
+            raise ConfigFileError("YAML parse error in config file") from exc
     elif suffix == ".json":
         try:
             data = json.loads(raw)
         except json.JSONDecodeError as exc:
-            raise ConfigFileError(f"JSON parse error in {path}: {exc}") from exc
+            raise ConfigFileError("JSON parse error in config file") from exc
     else:
-        raise ConfigFileError(
-            f"unsupported config extension {suffix!r} on {path}; use .yaml, .yml, or .json"
-        )
+        raise ConfigFileError("unsupported config extension. Use .yaml, .yml, or .json.")
 
     if not isinstance(data, dict):
-        raise ConfigFileError(
-            f"config file {path} must parse to a mapping; got {type(data).__name__}"
-        )
+        raise ConfigFileError("config file must parse to a mapping")
 
     # `model_validate(data)` rather than `WhatifConfig(**data)` —
     # the kwargs-unpack form would shadow Pydantic internals if

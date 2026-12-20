@@ -171,7 +171,7 @@ class TestInputs:
         [
             ("config", "whatifd.config.yaml"),
             ("profile", ""),
-            ("comment-on-pr", "true"),
+            ("comment-on-pr", "false"),
             ("fail-on-dont-ship", "true"),
         ],
     )
@@ -366,10 +366,14 @@ class TestExampleWorkflow:
         example = _REPO_ROOT / ".github" / "workflows" / "example-whatifd-fork.yml.example"
         assert example.is_file()
 
-    def test_example_uses_local_action_path(self) -> None:
+    def test_example_separates_runner_and_comment_capabilities(self) -> None:
         example = _REPO_ROOT / ".github" / "workflows" / "example-whatifd-fork.yml.example"
-        text = example.read_text(encoding="utf-8")
-        assert "uses: ./.github/actions/whatifd-fork" in text
+        workflow = yaml.safe_load(example.read_text(encoding="utf-8"))
+        evaluate, publish = (workflow["jobs"][job] for job in ("evaluate", "publish"))
+        assert evaluate["permissions"]["pull-requests"] == "read"
+        assert publish["permissions"] == {"pull-requests": "write"}
+        assert all("uses" not in step for step in publish["steps"])
+        assert "--require-isolated-runner" in evaluate["steps"][-1]["run"]
 
     def test_example_workflow_is_valid_yaml(self) -> None:
         example = _REPO_ROOT / ".github" / "workflows" / "example-whatifd-fork.yml.example"
@@ -382,6 +386,23 @@ class TestExampleWorkflow:
         )
         assert "jobs" in parsed
         assert isinstance(parsed["jobs"], dict)
+
+    def test_doctrine_workflow_separates_checkout_and_publication(self) -> None:
+        workflow = yaml.safe_load(
+            (_REPO_ROOT / ".github/workflows/pr-review.yml").read_text(encoding="utf-8")
+        )
+        gate, review, publish = (workflow["jobs"][job] for job in ("gate", "review", "publish"))
+        assert gate["permissions"] == {"contents": "read", "statuses": "read"}
+        assert gate["name"] == "claude doctrine review"
+        assert "pull_request_target" in review["if"]
+        assert review["environment"] == "whatifd-doctrine"
+        checkout = review["steps"][0]
+        assert checkout["with"]["ref"] == "${{ github.event.pull_request.base.sha }}"
+        assert checkout["with"]["persist-credentials"] is False
+        assert set(review["permissions"].values()) == {"read"}
+        assert all("uses" not in step for step in publish["steps"])
+        assert "secrets." not in yaml.safe_dump(publish)
+        assert "summary.txt" not in yaml.safe_dump(publish)
 
 
 class TestEveryStepDeclaresBashShell:

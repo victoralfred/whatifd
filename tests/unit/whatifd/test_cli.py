@@ -352,7 +352,12 @@ class TestWitnessThreading:
         assert params[1].default is inspect.Parameter.empty
         # Any further params are keyword-only with defaults (non-breaking).
         extra = params[2:]
-        assert {p.name for p in extra} == {"output_json", "output_md", "print_paths"}
+        assert {p.name for p in extra} == {
+            "output_json",
+            "output_md",
+            "print_paths",
+            "require_isolated_runner",
+        }
         assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in extra)
         assert all(p.default is not inspect.Parameter.empty for p in extra)
         # Resolved annotations match the declared types.

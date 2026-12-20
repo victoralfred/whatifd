@@ -75,6 +75,7 @@ class LoadedRunner:
 
 _PYTHON_PREFIX = "python:"
 _EXEC_PREFIX = "exec:"
+_ISOLATED_PREFIX = "oci:"
 
 
 def _load_exec_runner(reference: str) -> LoadedRunner:
@@ -117,7 +118,7 @@ def _load_exec_runner(reference: str) -> LoadedRunner:
     return LoadedRunner(callable_=ExecRunner(argv), kind="sync", reference=reference)
 
 
-def load_runner(reference: str) -> LoadedRunner:
+def load_runner(reference: str, *, require_isolation: bool = False) -> LoadedRunner:
     """Resolve `cfg.target.runner` to a Runner / AsyncRunner.
 
     v0.1 accepts only the `python:<module.path>:<attr>` shape.
@@ -137,12 +138,23 @@ def load_runner(reference: str) -> LoadedRunner:
     """
     if not isinstance(reference, str) or not reference:
         raise RunnerLoadError(f"target.runner must be a non-empty string; got {reference!r}.")
+    if reference.startswith(_ISOLATED_PREFIX):
+        from whatifd.isolated_runner import IsolatedRunner
+
+        try:
+            return LoadedRunner(
+                IsolatedRunner(reference.removeprefix(_ISOLATED_PREFIX)), "sync", reference
+            )
+        except ValueError as exc:
+            raise RunnerLoadError(str(exc)) from exc
+    if require_isolation:
+        raise RunnerLoadError("This run requires an isolated oci: runner.")
     if reference.startswith(_EXEC_PREFIX):
         return _load_exec_runner(reference)
     if not reference.startswith(_PYTHON_PREFIX):
         raise RunnerLoadError(
             f"target.runner {reference!r} has unsupported scheme. Supported schemes: "
-            "`python:<module.path>:<attr>` and `exec:<argv>` "
+            "`python:<module.path>:<attr>`, `exec:<argv>`, and `oci:<image digest>` "
             "(see docs/runner-contract-exec.md)."
         )
 

@@ -42,7 +42,7 @@ jobs:
           config: whatifd.config.yaml
           # Optional inputs (defaults shown):
           # profile: ""
-          # comment-on-pr: "true"
+          # comment-on-pr: "true" # opt in to a fixed verdict summary
           # fail-on-dont-ship: "true"
           # github-token: ${{ github.token }}
         env:
@@ -59,7 +59,7 @@ jobs:
 |---|---|---|
 | `config` | `whatifd.config.yaml` | Path to the whatifd config file. |
 | `profile` | `""` | Reporting profile override (must match `cfg.reporting.profile`; `forensic` requires the acknowledgment block per cardinal #7). |
-| `comment-on-pr` | `"true"` | Post the rendered Markdown verdict as a PR comment on `pull_request` events. |
+| `comment-on-pr` | `"false"` | Opt in to a fixed verdict summary on trusted `pull_request` workflows. |
 | `github-token` | `${{ github.token }}` | Token used by `gh pr comment`. Override with a PAT to author from a bot account. |
 | `fail-on-dont-ship` | `"true"` | Fail the workflow when the verdict is Don't Ship (1) or Inconclusive / setup failure (2). Set to `"false"` to expose the verdict as an output and let downstream steps decide. |
 
@@ -74,7 +74,7 @@ jobs:
 
 ## Permissions
 
-When `comment-on-pr: true` (the default) the action posts to the PR via
+When `comment-on-pr: true` the action posts the verdict summary via
 `gh pr comment`. The workflow that uses this action must grant
 `pull-requests: write` on the `permissions:` block, otherwise the comment
 step fails with a 403.

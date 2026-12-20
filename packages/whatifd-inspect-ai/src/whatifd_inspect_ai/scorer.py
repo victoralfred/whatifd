@@ -131,11 +131,7 @@ class InspectAIScorer:
                 # is the supported case.
                 result = asyncio.run(result)
         except Exception as exc:  # boundary catch; surfaces as cardinal-#1 None-score
-            _log.debug(
-                "InspectAIScorer.score_fn raised on trace_id=%s: %s",
-                case.trace_id,
-                exc,
-            )
+            _log.debug("Inspect AIScorer score callback failed.")
             return JudgeResult(
                 trace_id=case.trace_id,
                 score=None,
@@ -211,12 +207,7 @@ class InspectAIScorer:
         try:
             score_value = float(raw.value)
         except (TypeError, ValueError):
-            _log.debug(
-                "Inspect AI Score.value is not float-coercible "
-                "(trace_id=%s, value=%r); surfacing as cardinal-#1 None",
-                case.trace_id,
-                raw.value,
-            )
+            _log.debug("Inspect AI Score.value did not contain a numeric result.")
             score_value = None
 
         explanation_raw = "" if raw.explanation is None else str(raw.explanation)

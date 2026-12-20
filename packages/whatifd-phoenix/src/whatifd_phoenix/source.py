@@ -64,11 +64,29 @@ _NORMALIZED_ATTRIBUTES = PII_ATTRIBUTE_KEYS | {
     "tool_call.function.name",
     "tool_call.function.arguments",
 }
+_UNUSABLE_SPAN_IDENTITY = (
+    _ATTR_TRACE_ID,
+    _ATTR_SPAN_ID,
+    _ATTR_PARENT_ID,
+    _ATTR_SPAN_KIND,
+    "session.id",
+)
 
 
 def _missing(value: object) -> bool:
     # Phoenix DataFrames can fill absent string columns with float NaN.
     return value is None or (isinstance(value, float) and isnan(value))
+
+
+def _unusable_span_classification_fields(span: Mapping[str, object]) -> dict[str, object]:
+    """Keep grouping and explicit cohort flags when a span's content is malformed."""
+    fields: dict[str, object] = {
+        key: value for key in _UNUSABLE_SPAN_IDENTITY if isinstance(value := span.get(key), str)
+    }
+    for key in ("tag.failed", "attributes.tag.failed"):
+        if isinstance(flag := span.get(key), bool):
+            fields[key] = flag
+    return wrap_pii_attributes(fields)
 
 
 def _normalize_span(record: Mapping[str, object]) -> tuple[dict[str, object], bool]:
@@ -304,15 +322,13 @@ class PhoenixTraceSource:
                 raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE)
             if conflict:
                 invalid.setdefault(trace_id, TraceSkipReason.SPAN_INVALID)
+                spans_by_trace[trace_id].append(_unusable_span_classification_fields(span))
+                continue
             try:
                 wrapped = _wrap_user_content_in_span(span)
             except (TypeError, ValueError, RecursionError):
                 invalid.setdefault(trace_id, TraceSkipReason.SPAN_CONTENT_INVALID)
-                wrapped = {
-                    key: value
-                    for key, value in span.items()
-                    if key not in (_ATTR_INPUT, _ATTR_OUTPUT, "tool_call.function.arguments")
-                }
+                wrapped = _unusable_span_classification_fields(span)
             spans_by_trace[trace_id].append(wrapped)
 
         for emitted, (trace_id, spans) in enumerate(spans_by_trace.items()):
@@ -340,6 +356,10 @@ class PhoenixTraceSource:
         root: dict[str, object] | None = None,
     ) -> RawTrace:
         session_id = root.get("session.id") if root else None
+        if isinstance(session_id, Sensitive):
+            session_id = session_id.unwrap(
+                reason="adapter: retain session grouping for an unusable span"
+            )
         return RawTrace(
             trace_id=trace_id,
             cohort=self.cohort_classifier(spans),

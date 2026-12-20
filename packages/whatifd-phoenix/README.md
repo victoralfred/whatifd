@@ -44,6 +44,8 @@ Keep trace and span identifiers and parent links in the export. Use a query and 
 
 Input and output values are normalized to `input.value` and `output.value` and wrapped as `Sensitive[str]` before the classifier receives them. A present root `session.id` supplies the cluster key. A missing or ambiguous root, missing root content, duplicate span IDs, and orphaned or cyclic parent links mark a trace unusable. A record without a trace identity fails the snapshot because the adapter cannot attribute it to a trace.
 
+For conflicting or unencodable span records, the classifier receives only the span’s identity and kind, a wrapped session ID when present, and explicit boolean failure flags.
+
 See the [Phoenix client spans reference](https://arize-phoenix.readthedocs.io/projects/client/api/spans.html) for query parameters. The regression fixtures cover both exported shapes and exercise the DataFrame response with the optional Phoenix SDK.
 
 ## License

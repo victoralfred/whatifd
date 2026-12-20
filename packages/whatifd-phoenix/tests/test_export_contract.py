@@ -114,15 +114,46 @@ def test_malformed_export_leaves_an_explicit_unusable_trace(rows, reason) -> Non
 
 
 def test_unencodable_span_content_has_a_distinct_failure_and_keeps_cohort() -> None:
-    broken_tool = {**_FRAME_TOOL, "attributes.output.value": object()}
+    broken_tool = {
+        **_FRAME_TOOL,
+        "attributes.output.value": object(),
+        "attributes.fixture_payload": "PRIVATE_WRONG_SHAPE_PAYLOAD",
+    }
+
+    def classify(spans: list[dict[str, object]]) -> str:
+        [tool] = [span for span in spans if span.get("context.span_id") == "tool-fixture"]
+        assert set(tool) == {
+            "context.trace_id",
+            "context.span_id",
+            "parent_id",
+            "openinference.span.kind",
+            "attributes.tag.failed",
+        }
+        return _classify(spans)
+
     source = PhoenixTraceSource(
-        spans_provider=lambda: [_FRAME_ROOT, broken_tool], cohort_classifier=_classify
+        spans_provider=lambda: [_FRAME_ROOT, broken_tool], cohort_classifier=classify
     )
     [trace] = list(source.iter_traces())
     assert trace.skip_reason == TraceSkipReason.SPAN_CONTENT_INVALID
     assert trace.cohort == "failure"
     assert trace.cluster_key == "fixture-session"
     assert trace.tool_spans == []
+
+
+def test_unencodable_root_preserves_grouping_without_exposing_session_to_classifier() -> None:
+    def classify(spans: list[dict[str, object]]) -> str:
+        [root] = spans
+        assert isinstance(root["session.id"], Sensitive)
+        assert "input.value" not in root
+        assert "attributes.fixture_payload" not in root
+        return "baseline"
+
+    broken = {**_FRAME_ROOT, "attributes.output.value": object(), "attributes.fixture_payload": "x"}
+    source = PhoenixTraceSource(spans_provider=lambda: [broken], cohort_classifier=classify)
+    [trace] = list(source.iter_traces())
+    assert trace.skip_reason == TraceSkipReason.SPAN_CONTENT_INVALID
+    assert trace.cluster_key == "fixture-session"
 
 
 def test_phoenix_client_default_dataframe_export() -> None:

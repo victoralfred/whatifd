@@ -171,7 +171,7 @@ def test_model_text_has_size_limits_and_masks_token_like_fragments() -> None:
             {
                 "review_method": "claude",
                 "summary": "sk-ant-fixture " + "x" * 1700,
-                "blocking_issues": ["ghp_fixture"] * 8,
+                "blocking_issues": ["ghp_fixture", "github_pat_fixture"] * 4,
             }
         )
     )

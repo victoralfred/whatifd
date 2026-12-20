@@ -47,6 +47,8 @@ from whatifd.contract import (
     TraceInput,
     TraceOutput,
 )
+from whatifd.exec_runner import ExecRunnerError
+from whatifd.isolated_runner import IsolatedRunner
 from whatifd.replay.kernel import replay_one_trace
 from whatifd.replay.kernel_async import replay_one_trace_async
 from whatifd.replay.result import ReplayFailure, ReplaySuccess
@@ -194,6 +196,15 @@ def build_delta_fn(
             )
 
         if isinstance(replay_result, ReplayFailure):
+            if isinstance(runner, IsolatedRunner):
+                try:
+                    runner.close()
+                except ExecRunnerError:
+                    raise _ReplayStageError(
+                        replay_code="runner_exception",
+                        message="The isolated runner failed to stop.",
+                        details={"exception_type": "ExecRunnerError", "message": "Cleanup failed."},
+                    ) from None
             raise _ReplayStageError(
                 replay_code=replay_result.code,
                 message=f"replay failed [{replay_result.code}]: {replay_result.message}",

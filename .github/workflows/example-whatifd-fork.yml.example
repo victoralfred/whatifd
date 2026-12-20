@@ -1,51 +1,112 @@
-# Example workflow for the `whatifd-fork` composite action.
-#
-# Rename to `whatifd-pr-check.yml` (or any `.yml`) and check it in to
-# enable. The `.example` suffix prevents this file from being collected
-# by GitHub Actions on the whatifd repo itself — it would otherwise try
-# to run against PRs that touch this file and require credentials the
-# whatifd repo doesn't have.
-#
-# Action pinning: the whatifd repo pins third-party actions by tag
-# (e.g., `@v7`). Operators copying this example into a security-
-# hardened production fork should switch to commit-SHA pins. The
-# canonical rationale lives in:
-#   https://github.com/victoralfred/whatifd/blob/main/CONTRIBUTING.md#third-party-action-pinning-convention
-
-name: whatifd PR verdict
+# Install as a .yml file. Keep this workflow and the trace/scorer config on
+# the protected default branch. The operator supplies an already-built,
+# credential-free whatifd-exec/1 image for the exact candidate revision.
+name: whatifd isolated PR verdict
 
 on:
-  pull_request:
-    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        type: number
+        required: true
+      head:
+        description: Reviewed candidate commit SHA
+        type: string
+        required: true
+      image:
+        description: Candidate image pinned by registry digest
+        type: string
+        required: true
 
-permissions:
-  contents: read
-  pull-requests: write   # required for the PR-comment step
+permissions: {}
 
 jobs:
-  whatifd:
+  evaluate:
+    if: github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
+    environment: whatifd-review
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      verdict: ${{ steps.evaluate.outputs.verdict }}
     steps:
-      - uses: actions/checkout@v4
-
-      # Security note: see CONTRIBUTING.md § "Third-party action
-      # pinning convention" for the canonical guidance. Short
-      # version: the whatifd repo pins by tag (`@v7`); production
-      # forks should switch to `@<sha>  # v7.x.y` before checking in.
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v7  # pin to SHA before production use; see CONTRIBUTING.md
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
+      - name: Confirm the candidate revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          HEAD_SHA: ${{ inputs.head }}
+        run: |
+          set -euo pipefail
+          [[ "$PR" =~ ^[0-9]+$ && "$HEAD_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test "$(gh pr view "$PR" --json headRefOid --jq .headRefOid)" = "$HEAD_SHA"
+      - name: Install trusted harness and load immutable worker image
+        env:
+          RUNNER_IMAGE: ${{ inputs.image }}
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_IMAGE" =~ ^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$ ]]
+          uv sync --locked
+          docker pull "$RUNNER_IMAGE"
+          umask 077
+          .venv/bin/python - <<'PY'
+          import os
+          from pathlib import Path
+          import yaml
 
-      - name: Install whatifd + adapter packages
-        run: uv pip install whatifd whatifd-langfuse whatifd-inspect-ai
-
-      - name: Run whatifd fork
-        uses: ./.github/actions/whatifd-fork
-        with:
-          config: whatifd.config.yaml
+          base = yaml.safe_load(Path("whatifd.config.yaml").read_text())
+          base["target"]["runner"] = "oci:" + os.environ["RUNNER_IMAGE"]
+          Path(os.environ["RUNNER_TEMP"], "whatifd.yaml").write_text(yaml.safe_dump(base))
+          PY
+      - name: Evaluate with a network-disabled candidate
+        id: evaluate
         env:
           LANGFUSE_HOST: ${{ secrets.LANGFUSE_HOST }}
           LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          set -euo pipefail
+          code=0
+          .venv/bin/whatifd fork --require-isolated-runner --config "$RUNNER_TEMP/whatifd.yaml" \
+            --output-json "$RUNNER_TEMP/verdict.json" --output-md "$RUNNER_TEMP/verdict.md" >/dev/null 2>&1 || code=$?
+          case "$code" in
+            0) echo 'verdict=ship' >> "$GITHUB_OUTPUT" ;;
+            1) echo 'verdict=dont_ship' >> "$GITHUB_OUTPUT" ;;
+            2) echo 'verdict=inconclusive' >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
+
+  publish:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Post the validated status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR: ${{ inputs.pr }}
+          HEAD_SHA: ${{ inputs.head }}
+          VERDICT: ${{ needs.evaluate.outputs.verdict }}
+        run: |
+          set -euo pipefail
+          [[ "$PR" =~ ^[0-9]+$ && "$HEAD_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test "$(gh pr view "$PR" --repo "$REPOSITORY" --json headRefOid --jq .headRefOid)" = "$HEAD_SHA"
+          case "$VERDICT" in
+            ship) label=Ship ;;
+            dont_ship) label="Don't Ship" ;;
+            inconclusive) label=Inconclusive ;;
+            *) exit 1 ;;
+          esac
+          printf '## whatifd verdict\n\n%s for commit `%s`.\n' "$label" "$HEAD_SHA" |
+            gh pr comment "$PR" --repo "$REPOSITORY" --body-file -

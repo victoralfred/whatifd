@@ -69,6 +69,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
+from contextvars import copy_context
 from typing import TYPE_CHECKING
 
 from whatifd.replay.result import ReplayFailure, ReplayResult, ReplaySuccess
@@ -137,7 +138,7 @@ def replay_one_trace(
     # returns immediately while the runner thread leaks. The clean-
     # path shutdown waits as normal (the runner has already returned).
     ex = ThreadPoolExecutor(max_workers=1, thread_name_prefix="whatifd-replay")
-    future = ex.submit(runner, trace_input, config, tool_cache)
+    future = ex.submit(copy_context().run, runner, trace_input, config, tool_cache)
 
     try:
         output = future.result(timeout=timeout_seconds)

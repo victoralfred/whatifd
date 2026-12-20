@@ -18,10 +18,10 @@ inputs:
     default: ""
   comment-on-pr:
     description: |
-      Post the rendered Markdown verdict as a PR comment. Defaults to true on
-      pull_request events; ignored otherwise.
+      Post a fixed verdict summary as a PR comment. Opt in on trusted
+      pull_request workflows with comment permissions.
     required: false
-    default: "true"
+    default: "false"
   github-token:
     description: |
       GitHub token used to post the PR comment. Defaults to the workflow's
@@ -84,7 +84,6 @@ runs:
         echo "::group::whatifd fork"
         fork_stdout="$("${cmd[@]}")"
         exit_code=$?
-        printf '%s\n' "$fork_stdout"
         echo "::endgroup::"
 
         # Map CLI exit code → verdict string. 0=ship, 1=dont_ship,
@@ -149,7 +148,6 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         GH_REPO: ${{ github.repository }}
-        REPORT_MD: ${{ steps.fork.outputs.report_md }}
         VERDICT: ${{ steps.fork.outputs.verdict }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
       run: |
@@ -173,7 +171,7 @@ runs:
             inconclusive) echo "## ⚠️ whatifd: Inconclusive" ;;
           esac
           echo ""
-          cat "$REPORT_MD"
+          echo "Only the verdict is published. Report artifacts are restricted to the evaluation job."
         } > "$comment_file"
 
         # Find an existing whatifd comment by the marker. `--paginate` walks

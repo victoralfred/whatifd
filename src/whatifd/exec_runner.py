@@ -34,6 +34,7 @@ import contextlib
 import json
 import select
 import subprocess
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 from whatifd.contract import ReplayConfig, ReplayOutput, ToolCache, TraceInput
@@ -73,16 +74,28 @@ class ExecRunner:
             out = run(trace_input, replay_config, tool_cache)
     """
 
-    __slots__ = ("_argv", "_proc", "_runner_name", "_runner_version", "_started")
+    __slots__ = (
+        "_aborted",
+        "_argv",
+        "_env",
+        "_launch_lock",
+        "_proc",
+        "_runner_name",
+        "_runner_version",
+        "_started",
+    )
 
-    def __init__(self, argv: list[str]) -> None:
+    def __init__(self, argv: list[str], *, env: dict[str, str] | None = None) -> None:
         if not argv:
             raise ExecRunnerError("exec runner argv is empty.")
         self._argv = list(argv)
+        self._env = None if env is None else dict(env)
         self._proc: subprocess.Popen[str] | None = None
         self._runner_name: str | None = None
         self._runner_version: str | None = None
         self._started = False
+        self._launch_lock = Lock()
+        self._aborted = False
 
     @property
     def runner_name(self) -> str | None:
@@ -103,25 +116,12 @@ class ExecRunner:
         not a valid `hello` within the handshake window fails the run at
         setup (no per-trace retries — a broken binary stays broken).
         """
-        if self._started:
-            return
-        try:
-            # argv is the operator-supplied runner target, executed directly
-            # (no shell=True, no interpolation) — the same trust model as a
-            # `python:` runner reference.
-            self._proc = subprocess.Popen(
-                self._argv,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,  # line-buffered
-            )
-        except (OSError, ValueError) as exc:
-            raise ExecRunnerError(
-                f"exec runner could not spawn {self._argv!r}: {exc}. "
-                "Check that the executable exists and is runnable."
-            ) from exc
+        with self._launch_lock:
+            if self._aborted:
+                raise ExecRunnerError("exec runner was stopped before launch.")
+            if self._started:
+                return
+            self._spawn()
 
         hello = self._recv(_HELLO_TIMEOUT_S)
         if hello.get("type") != "hello" or hello.get("protocol") != PROTOCOL:
@@ -141,13 +141,40 @@ class ExecRunner:
         )
         self._started = True
 
-    def close(self) -> None:
+    def _spawn(self) -> None:
+        try:
+            # argv is the operator-supplied runner target, executed directly
+            # (no shell=True, no interpolation) — the same trust model as a
+            # `python:` runner reference.
+            self._proc = subprocess.Popen(
+                self._argv,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=self._env,
+                text=True,
+                bufsize=1,  # line-buffered
+            )
+        except (OSError, ValueError) as exc:
+            raise ExecRunnerError(
+                f"exec runner could not spawn {self._argv!r}: {exc}. "
+                "Check that the executable exists and is runnable."
+            ) from exc
+
+    def close(self, *, force: bool = False) -> None:
         """Shut the child down: `shutdown` frame, then SIGTERM→SIGKILL."""
-        proc = self._proc
+        with self._launch_lock:
+            if force:
+                self._aborted = True
+            proc = self._proc
         if proc is None:
             return
         try:
             if proc.poll() is None:
+                if force:
+                    proc.kill()
+                    proc.wait(timeout=_SHUTDOWN_GRACE_S)
+                    return
                 with contextlib.suppress(BrokenPipeError, ValueError, OSError):
                     self._send({"v": 1, "type": "shutdown"})
                 try:
@@ -323,7 +350,10 @@ class ExecRunner:
                     f"exec runner timed out after {timeout:.1f}s waiting for a frame.",
                     details={"timeout_seconds": timeout},
                 )
-        line = proc.stdout.readline()
+        limit = 4 * 1024 * 1024
+        line = proc.stdout.readline(limit + 1)
+        if len(line) > limit:
+            raise ExecRunnerError("exec runner sent a frame larger than the protocol limit.")
         if line == "":
             code = proc.poll()
             raise ExecRunnerError(

@@ -248,9 +248,8 @@ class PhoenixTraceSource:
             trace_id = span.get(_ATTR_TRACE_ID)
             if not isinstance(trace_id, str) or not trace_id:
                 _log.debug(
-                    "PhoenixTraceSource: span missing %s; skipping. span=%r",
+                    "PhoenixTraceSource: span missing %s. Skipping.",
                     _ATTR_TRACE_ID,
-                    {k: v for k, v in span.items() if k != _ATTR_INPUT},
                 )
                 continue
             # Cardinal #5: pre-wrap input.value / output.value on

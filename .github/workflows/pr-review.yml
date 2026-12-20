@@ -1,129 +1,131 @@
 name: pr-review (claude)
 
-# Runs the Claude-based doctrine reviewer (tools/pr_checker.py) against each PR.
-# Advisory only: an Inconclusive verdict (exit 2) does NOT block the merge —
-# inconclusive ≠ failure. Don't Ship (exit 1) does fail the check, surfacing
-# the blocking-issues list.
-
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
-    # `main` plus autopilot integration branches so each sub-PR into the
-    # long-lived hardening branch gets a per-task doctrine review.
+    branches: [main, "auto/**"]
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
     branches: [main, "auto/**"]
 
-permissions:
-  contents: read
-  pull-requests: write   # post the verdict comment
-  issues: write          # gh comment uses the issues API surface
+permissions: {}
 
 concurrency:
-  group: pr-review-${{ github.event.pull_request.number }}
+  group: doctrine-${{ github.event_name }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  review:
+  # Branch protections require a check on the PR, while pull_request_target
+  # runs against the base SHA. This job only reads the base review's status.
+  gate:
     name: claude doctrine review
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false && github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-latest
-    # Skip drafts and bot PRs by default; flip these if you want bots reviewed too.
-    if: |
-      github.event.pull_request.draft == false &&
-      github.event.pull_request.user.type != 'Bot'
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      - name: Read the base-controlled verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          base_workflow="$(gh api "repos/$REPOSITORY/contents/.github/workflows/pr-review.yml?ref=$BASE_SHA" --jq .content | base64 --decode)"
+          if ! grep -Fxq '  pull_request_target:' <<< "$base_workflow"; then
+            echo "::warning::Base-controlled review is unavailable on this base revision. Human review is required."
+            exit 0
+          fi
+          for attempt in {1..30}; do
+            state="$(gh api "repos/$REPOSITORY/commits/$HEAD_SHA/statuses" --paginate --slurp |
+              jq -r --arg base "$BASE_SHA" '[.[][] | select(.context == "whatifd/doctrine" and .creator.login == "github-actions[bot]" and (.description | endswith($base)))][0].state // "pending"')"
+            case "$state" in
+              success) exit 0 ;;
+              failure|error) echo "::error::The base-controlled doctrine review blocked this revision."; exit 1 ;;
+              pending) sleep 5 ;;
+              *) exit 1 ;;
+            esac
+          done
+          echo "::error::No matching base-controlled verdict was published."
+          exit 1
+
+  review:
+    if: github.event_name == 'pull_request_target' && github.event.pull_request.draft == false && github.event.pull_request.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    environment: whatifd-doctrine
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      verdict: ${{ steps.review.outputs.verdict }}
     steps:
       - uses: actions/checkout@v6
         with:
-          # Need full history so `gh pr diff` resolves correctly against base.
-          fetch-depth: 0
-
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-
-      - name: Install pip + anthropic
-        run: |
-          python -m pip install --upgrade pip
-          # Install the project with the anthropic extra so tools/pr_checker.py
-          # has its single SDK dependency. Avoid full project install (no extras
-          # we don't need) to keep the job fast.
-          python -m pip install ".[anthropic]"
-
-      - name: Fetch PR metadata and diff
+      - name: Install base-controlled reviewer
+        run: python -m pip install ".[anthropic]"
+      - name: Fetch the pull request as data
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          set -euo pipefail
+          test "$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)" = "$HEAD_SHA"
+          umask 077
           mkdir -p .pr-review
-          gh pr view "${{ github.event.pull_request.number }}" \
-              --json number,title,body,author,baseRefName,headRefName,files \
-              > .pr-review/pr.json
-          gh pr diff "${{ github.event.pull_request.number }}" > .pr-review/pr.diff
-
+          gh pr view "$PR_NUMBER" --json number,files > .pr-review/pr.json
+          gh pr diff "$PR_NUMBER" > .pr-review/pr.diff
+          test "$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)" = "$HEAD_SHA"
       - name: Run Claude doctrine review
         id: review
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.WHATIFD_DOCTRINE_API_KEY }}
           ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL || 'claude-haiku-4-5' }}
-        # `set +e` so we capture the exit code regardless. The post-comment step
-        # runs before we re-raise the failure.
         run: |
-          set +e
-          python tools/pr_checker.py \
-              --pr-json .pr-review/pr.json \
-              --diff-file .pr-review/pr.diff \
-              --output-json .pr-review/verdict.json \
-              | tee .pr-review/summary.txt
-          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
-
-      - name: Upload verdict artifact
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: pr-review-verdict
-          path: |
-            .pr-review/verdict.json
-            .pr-review/summary.txt
-          if-no-files-found: warn
-
-      - name: Post verdict as PR comment
-        if: always()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          # Use a unique header so subsequent runs replace, rather than stack.
-          # `gh pr comment --edit-last` only replaces the most recent comment by
-          # the workflow user; safe enough for a single-job pattern.
-          {
-              echo "## 🤖 Claude doctrine review"
-              echo ""
-              echo '```'
-              cat .pr-review/summary.txt
-              echo '```'
-              echo ""
-              echo "_Advisory only. Inconclusive verdicts do not block; see [tools/pr_checker.py](../blob/main/tools/pr_checker.py) for the rule set._"
-          } > .pr-review/comment.md
-
-          gh pr comment "${{ github.event.pull_request.number }}" \
-              --body-file .pr-review/comment.md \
-              --edit-last 2>/dev/null \
-            || gh pr comment "${{ github.event.pull_request.number }}" \
-                  --body-file .pr-review/comment.md
-
-      - name: Surface verdict
-        # Exit 0 (Ship) and exit 2 (Inconclusive) both pass this check.
-        # Exit 1 (Don't Ship) fails — surfacing the cardinal-rule violation.
-        run: |
-          ec="${{ steps.review.outputs.exit_code }}"
-          case "$ec" in
-              0) echo "::notice::whatifd PR review: Ship" ;;
-              1)
-                  echo "::error::whatifd PR review: Don't Ship — see PR comment for blocking issues."
-                  exit 1
-                  ;;
-              2)
-                  echo "::warning::whatifd PR review: Inconclusive — human review needed."
-                  # Inconclusive does NOT fail the workflow. The PR comment carries the detail.
-                  ;;
-              *)
-                  echo "::error::pr_checker.py exited with unexpected code $ec"
-                  exit 1
-                  ;;
+          set -euo pipefail
+          status=0
+          python tools/pr_checker.py --pr-json .pr-review/pr.json --diff-file .pr-review/pr.diff >/dev/null 2>&1 || status=$?
+          case "$status" in
+            0) echo 'verdict=ship' >> "$GITHUB_OUTPUT" ;;
+            1) echo 'verdict=dont_ship' >> "$GITHUB_OUTPUT" ;;
+            2) echo 'verdict=inconclusive' >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
           esac
+
+  publish:
+    needs: review
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      statuses: write
+    steps:
+      - name: Publish the reviewed status for this head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          VERDICT: ${{ needs.review.outputs.verdict }}
+        run: |
+          set -euo pipefail
+          actual="$(gh pr view "$PR_NUMBER" --repo "$REPOSITORY" --json headRefOid --jq .headRefOid)"
+          test "$actual" = "$HEAD_SHA"
+          case "$VERDICT" in
+            ship) state=success; label=Ship ;;
+            dont_ship) state=failure; label="Don't Ship" ;;
+            inconclusive) state=success; label="Inconclusive. Human review is required." ;;
+            *) exit 1 ;;
+          esac
+          gh api --method POST "repos/$REPOSITORY/statuses/$HEAD_SHA" \
+            -f state="$state" -f context=whatifd/doctrine -f description="$VERDICT $BASE_SHA" \
+            -f target_url="$GITHUB_SERVER_URL/$REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
+          printf '## Claude doctrine review\n\n%s\n' "$label" |
+            gh pr comment "$PR_NUMBER" --repo "$REPOSITORY" --body-file -

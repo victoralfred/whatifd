@@ -329,6 +329,9 @@ def test_whatif_fork_e2e_output_flags_write_exact_paths(
     cfg_path = _write_config(tmp_path)
     out_json = tmp_path / "ci" / "verdict.json"
     out_md = tmp_path / "ci" / "verdict.md"
+    out_json.parent.mkdir()
+    out_json.write_text("previous report", encoding="utf-8")
+    out_json.chmod(0o644)
     runner = CliRunner()
     result = runner.invoke(
         app,
@@ -345,6 +348,9 @@ def test_whatif_fork_e2e_output_flags_write_exact_paths(
     assert result.exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
     assert out_json.is_file(), result.output
     assert out_md.is_file(), result.output
+    if sys.platform != "win32":
+        assert out_json.stat().st_mode & 0o777 == 0o600
+        assert out_md.stat().st_mode & 0o777 == 0o600
     # The dated default location must NOT be used when flags are given.
     assert not (tmp_path / "reports").exists()
 

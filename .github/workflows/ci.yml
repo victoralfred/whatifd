@@ -175,6 +175,8 @@ jobs:
         python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: ${{ matrix.python-version }}
@@ -183,6 +185,13 @@ jobs:
         run: uv sync --all-extras --dev --group workspace
       - name: Pytest
         run: uv run pytest --cov=whatifd --cov-report=term-missing --cov-report=xml -v
+      - name: Verify the credential-free OCI worker with synthetic inputs
+        if: matrix.python-version == '3.12'
+        env:
+          WHATIFD_TEST_OCI_BASE: alpine:3.22
+        run: |
+          docker pull "$WHATIFD_TEST_OCI_BASE"
+          uv run pytest -q tests/integration/test_audit_isolated_runner.py
       - name: Upload coverage (3.12 only)
         if: matrix.python-version == '3.12'
         uses: actions/upload-artifact@v7

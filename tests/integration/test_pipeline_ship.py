@@ -90,7 +90,7 @@ class TestPipelineFailurePaths:
         )
 
         (failure,) = report.failures
-        assert failure.trace_id == "f-00"
+        assert failure.trace_id == "trace-1"
         assert failure.code == "scorer_invalid_output"
         assert not failure.retryable
         cohort = next(cohort for cohort in report.cohort_results if cohort.name == "failure")
@@ -134,7 +134,7 @@ class TestPipelineFailurePaths:
         # cohort signal for trace-scope failures lives on the
         # adjacent CohortResult, not on the FailureRecord itself.
         assert any(
-            f.code == "scorer_unavailable" and f.trace_id == "f-00" and f.scope == "trace"
+            f.code == "scorer_unavailable" and f.trace_id == "trace-1" and f.scope == "trace"
             for f in report.failures
         )
         # Failed trace counted toward selected but not scored.

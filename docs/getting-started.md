@@ -51,6 +51,14 @@ selection:
 
 Programmatic callers can supply `selection=SelectionConfig(...)`. With `selection` omitted, the incoming iterator supplies the eligible cohorts. Identity and cluster checks still apply.
 
+## Running a PR evaluation
+
+Keep the evaluation harness, provider configuration, and publication workflow on a protected base branch. Build the candidate image in a separate credential-free job or release process. The isolated example accepts a reviewed PR revision and an immutable worker image. Select the image that was built for that revision when dispatching the workflow. The evaluation job connects to trace and score providers. A separate job verifies the current PR head and publishes only the verdict.
+
+Fork reports are written as owner-only files. Trace failures use run-local references, safe diagnostic labels, and per-run sensitive-access records. Keep full JSON and Markdown within the evaluation job.
+
+Restrict the `whatifd-review` and `whatifd-doctrine` GitHub environments to protected base branches. Store the provider secrets in `whatifd-review` and the doctrine judge key as `WHATIFD_DOCTRINE_API_KEY` in `whatifd-doctrine`. Remove repository-level copies accessible to candidate workflows. The protected-base doctrine workflow publishes `whatifd/doctrine` on the exact candidate SHA. Keep the existing required check during rollout. Configure trusted required workflows or equivalent repository rules for enforcement where contributors can change workflows.
+
 ## Evidence required for Ship
 
 The decision uses one-sided [exact binomial bounds](https://www.itl.nist.gov/div898/software/dataplot/refman2/auxillar/exacbino.htm) with a 5% family-wise error budget split across declared endpoints. The upper bound on the baseline regression rate must meet `decision.max_baseline_regression_ratio`. For failure-rescue runs, the lower bound on the improvement rate must meet `decision.min_failure_improvement_ratio`. A separate baseline endpoint caps severe regressions at 5%, where a severe regression is a paired delta of −0.50 or lower. These rates assume representative, independent paired traces.

@@ -38,7 +38,7 @@ signature is the stable contract.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -71,6 +71,7 @@ from whatifd.types.finding import DecisionFinding
 from whatifd.types.manifest import RunManifest
 from whatifd.types.policy import DecisionPolicy, TrustFloor
 from whatifd.types.primitives import DecimalString, JsonPrimitive
+from whatifd.types.sensitive import sensitive_unwrap_scope
 from whatifd.types.statistical import MethodologyDisclosure, MultiplicityDisclosure
 from whatifd.types.verdict import Inconclusive
 
@@ -119,6 +120,31 @@ def run_pipeline(
     score scale. `selection=None` accepts an already selected source;
     the CLI always passes the configured selection.
     """
+    with sensitive_unwrap_scope() as audit:
+        report = _run_pipeline(
+            trace_source,
+            delta_fn=delta_fn,
+            floor=floor,
+            policy=policy,
+            runtime=runtime,
+            methodology=methodology,
+            cache_summary=cache_summary,
+            selection=selection,
+        )
+    return replace(report, runtime=replace(report.runtime, sensitive_unwraps=audit.drain()))
+
+
+def _run_pipeline(
+    trace_source: TraceSource,
+    *,
+    delta_fn: Callable[[RawTrace], float],
+    floor: TrustFloor,
+    policy: DecisionPolicy,
+    runtime: RunManifest,
+    methodology: MethodologyDisclosure,
+    cache_summary: CacheSummary,
+    selection: SelectionConfig | None,
+) -> ReportV01:
     runtime = replace(runtime, trust_floor=floor, decision_policy=policy)
     if selection is not None:
         runtime = replace(runtime, selection_seed=selection.seed)
@@ -230,8 +256,8 @@ def _bucket_by_cohort(
     deltas_by_cohort: dict[str, list[float]] = {}
     failure_ids_by_cohort: dict[str, list[str]] = {}
     failures: list[FailureRecord] = []
-    for rt in traces:
-        outcome = _evaluate_trace(rt, delta_fn, scorer_id)
+    for index, rt in enumerate(traces, start=1):
+        outcome = _evaluate_trace(rt, delta_fn, scorer_id, f"trace-{index}")
         counts_by_cohort.setdefault(rt.cohort, Counter())[outcome.state] += 1
         if outcome.delta is not None:
             deltas_by_cohort.setdefault(rt.cohort, []).append(outcome.delta)
@@ -283,15 +309,16 @@ def _evaluate_trace(
     trace: RawTrace,
     delta_fn: Callable[[RawTrace], float],
     scorer_id: str,
+    report_trace_id: str,
 ) -> _TraceOutcome:
-    failure_id = f"delta-fn-{trace.trace_id}"
+    failure_id = f"delta-fn-{report_trace_id}"
     if trace.skip_reason is not None:
         return _TraceOutcome(
             "unusable",
             failure=make_failure_record(
                 "trace_invalid",
                 id=failure_id,
-                trace_id=trace.trace_id,
+                trace_id=report_trace_id,
                 message="Trace source marked the selected trace unusable.",
                 details={"cohort": trace.cohort, "reason": "source_marked_unusable"},
             ),
@@ -304,35 +331,115 @@ def _evaluate_trace(
     except Exception as exc:
         details: dict[str, JsonPrimitive] = {
             "cohort": trace.cohort,
-            "exc_type": type(exc).__name__,
+            "exc_type": _safe_exception_type(type(exc).__name__),
         }
         state: _OutcomeState = "stage_unknown"
         code = "scorer_unavailable"
+        message = "Trace evaluation raised an error before a valid score was available."
         if isinstance(exc, _ReplayStageError):
             state = "replay_failed"
             code = exc.replay_code
-            details.update(exc.details)
+            message, safe_details = _replay_diagnostic(code, exc.details)
+            details.update(safe_details)
             details["replay_code"] = code
         else:
-            details.update(provider=scorer_id, reason=str(exc))
+            details.update(
+                provider=scorer_id if scorer_id in {"stub", "inspect_ai"} else "custom",
+                reason="evaluation_failed",
+            )
             if isinstance(exc, _ScorerUnavailableError):
                 state = "score_failed"
-                details["exc_type"] = exc.exc_type
+                details["exc_type"] = _safe_exception_type(exc.exc_type)
             elif isinstance(exc, _ScorerStructuralError):
                 state = "score_failed"
                 code = "scorer_invalid_output"
-                if exc.rationale_classification is not None:
-                    details["rationale_classification"] = exc.rationale_classification
+                message = "The scorer returned a missing or invalid paired score."
+                details["reason"] = "invalid_paired_score"
+                if exc.rationale_classification == "judge_rationale":
+                    details["rationale_classification"] = "judge_rationale"
         return _TraceOutcome(
             state,
             failure=make_failure_record(
                 code,
                 id=failure_id,
-                message=str(exc),
-                trace_id=trace.trace_id,
+                message=message,
+                trace_id=report_trace_id,
                 details=details,
             ),
         )
+
+
+def _safe_exception_type(name: str) -> str:
+    known = {
+        "_ReplayStageError",
+        "_ScorerStructuralError",
+        "RuntimeError",
+        "ValueError",
+        "TypeError",
+        "TimeoutError",
+        "ReadTimeout",
+        "ConnectTimeout",
+        "ConnectError",
+        "ApiError",
+        "HTTPStatusError",
+        "JSONDecodeError",
+        "ValidationError",
+        "ExecRunnerError",
+    }
+    return name if name in known else "other_error"
+
+
+def _replay_diagnostic(
+    code: str,
+    original: Mapping[str, JsonPrimitive],
+) -> tuple[str, dict[str, JsonPrimitive]]:
+    if code == "runner_exception":
+        message = "The runner failed during replay."
+        return message, {
+            "exception_type": _safe_exception_type(str(original.get("exception_type"))),
+            "message": message,
+        }
+    if code == "runner_timeout":
+        timeout = original.get("timeout_seconds")
+        return "Replay exceeded the configured timeout.", {
+            "timeout_seconds": timeout if isinstance(timeout, (int, float)) else 0.0,
+        }
+    if code == "tool_cache_miss":
+        details: dict[str, JsonPrimitive] = {"tool_name": "withheld"}
+        if isinstance(position := original.get("position"), int):
+            details["position"] = position
+        return "A tool lookup did not match the recorded invocation.", details
+    if code == "tool_calls_unconsumed":
+        consumed = original.get("consumed")
+        recorded = original.get("recorded")
+        return "Replay left required tool calls unconsumed.", {
+            "consumed": consumed if isinstance(consumed, int) else 0,
+            "recorded": recorded if isinstance(recorded, int) else 0,
+        }
+    reasons = {
+        "invalid_result_json",
+        "invalid_result",
+        "invalid_replay_context",
+        "arguments_missing",
+        "invalid_arguments",
+        "output_missing",
+        "duplicate_invocation_id",
+        "tool_name_missing",
+        "invalid_observation_list",
+        "observation_detail_unavailable",
+        "observation_fetch_failed",
+        "observations_incomplete",
+        "observation_order_unavailable",
+    }
+    reason = str(original.get("reason"))
+    details = {"reason": reason if reason in reasons else "recording_unavailable"}
+    if isinstance(position := original.get("position"), int):
+        details["position"] = position
+    if isinstance(status := original.get("http_status"), int) and 100 <= status <= 599:
+        details["http_status"] = status
+    if isinstance(exception_type := original.get("exception_type"), str):
+        details["exception_type"] = _safe_exception_type(exception_type)
+    return "A required replay recording is incomplete.", details
 
 
 def _cohort_result_from_bucket(

@@ -59,6 +59,32 @@ Fork reports are written as owner-only files. Trace failures use run-local refer
 
 Restrict the `whatifd-review` and `whatifd-doctrine` GitHub environments to protected base branches. Store the provider secrets in `whatifd-review` and the Claude reviewer key as `ANTHROPIC_API_KEY` in `whatifd-doctrine`. If upgrading from a repository with an existing `ANTHROPIC_API_KEY`, move it to the protected environment and remove the repository-level copy to keep it out of candidate workflows. The protected-base doctrine workflow publishes `whatifd/doctrine` on the exact candidate SHA. Keep the existing required check during rollout. Configure trusted required workflows or equivalent repository rules for enforcement where contributors can change workflows.
 
+## Execution deadlines
+
+`timeouts: {}` uses the defaults below. Set only the fields you need to change.
+
+```yaml
+timeouts:
+  ingest_seconds: 120
+  replay_seconds: 60
+  score_seconds: 30
+  run_seconds: 3600
+```
+
+Ingest covers collection and selection of the snapshot. Replay and score
+apply per trace. The run deadline caps those budgets and covers setup through
+verdict calculation. An incomplete ingest or expired run budget produces
+Inconclusive. Each process replay gets a fresh session after a timeout.
+The CLI allows bounded cleanup time for runner processes and containers.
+
+Trusted Python runners, trace sources, and scorers should set their own I/O
+timeouts and use `whatifd.deadlines.remaining_seconds()` to honor the active
+stage budget. The helper returns the remaining seconds, returns `None`
+outside a bounded call, and raises `DeadlineExceededError` on expiry. A
+trusted callback that ignores its deadline can continue until it returns.
+whatifd stops scheduling work in that run and discards late results. Use the
+`exec:` or `oci:` runner for supervised replay teardown.
+
 ## Evidence required for Ship
 
 The decision uses one-sided [exact binomial bounds](https://www.itl.nist.gov/div898/software/dataplot/refman2/auxillar/exacbino.htm) with a 5% family-wise error budget split across declared endpoints. The upper bound on the baseline regression rate must meet `decision.max_baseline_regression_ratio`. For failure-rescue runs, the lower bound on the improvement rate must meet `decision.min_failure_improvement_ratio`. A separate baseline endpoint caps severe regressions at 5%, where a severe regression is a paired delta of −0.50 or lower. These rates assume representative, independent paired traces.

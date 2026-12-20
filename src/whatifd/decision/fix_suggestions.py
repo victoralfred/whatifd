@@ -64,9 +64,24 @@ _REGISTRY_BUILDER: dict[str, FixSuggestion] = {
         summary="The trace source did not return a usable snapshot.",
         steps=(
             "Follow the provider diagnostic in the blocking finding before retrying.",
-            "Verify the next export is complete and fits its query window and observation budget.",
+            "Verify the next export is complete and fits the provider's window and export limits.",
         ),
         description="A partial provider export cannot support replay or cohort selection.",
+    ),
+    "execution_deadline_exceeded": FixSuggestion(
+        finding_code="execution_deadline_exceeded",
+        summary="The run stopped at a configured deadline.",
+        steps=(
+            "Check the reported stage for slow or blocked I/O.",
+            "Narrow the snapshot or adjust the matching `timeouts` setting and rerun.",
+        ),
+        description="Timeouts and incomplete evidence require a fresh run.",
+    ),
+    "runner_cleanup_failed": FixSuggestion(
+        finding_code="runner_cleanup_failed",
+        summary="The supervisor could not confirm that the runner stopped.",
+        steps=("Check the local runner process or container runtime before retrying.",),
+        description="A later replay should never reuse a session with unconfirmed cleanup.",
     ),
     "trace_identity_invalid": FixSuggestion(
         finding_code="trace_identity_invalid",

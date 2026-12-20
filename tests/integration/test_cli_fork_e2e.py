@@ -16,15 +16,17 @@ import sys
 import textwrap
 import types
 from pathlib import Path
+from threading import Event
 
 import pytest
 import yaml
 from typer.testing import CliRunner
 
 import whatifd.adapters
-from whatifd.adapters.stub import StubTraceSource, StubTraceSpec
+from whatifd.adapters.stub import StubScorer, StubTraceSource, StubTraceSpec
 from whatifd.cli import EXIT_INCONCLUSIVE_OR_SETUP_FAILURE, app
 from whatifd.contract import ReplayConfig, ReplayOutput, ToolCache, TraceInput
+from whatifd.deadlines import remaining_seconds
 
 _RUNNER_FIXTURE_MODULE = "_whatif_cli_fork_e2e_fixture"
 
@@ -103,6 +105,68 @@ def _fork_json(tmp_path: Path, cfg_path: Path) -> tuple[int, dict]:
     )
     assert report_path.is_file(), (result.output, result.exception)
     return result.exit_code, json.loads(report_path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("stage", ["ingest", "replay", "score", "run"])
+def test_fork_deadlines_reject_late_results_and_stop_starting_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    _patch_source(monkeypatch, baseline=5, failure=5)
+    calls: list[str] = []
+    release = Event()
+    finished = Event()
+    timeout = 0.6 if stage == "run" else 0.1
+    configured_stage = "score" if stage == "run" else stage
+
+    def finish_late(call_stage: str) -> None:
+        calls.append(call_stage)
+        if call_stage == configured_stage:
+            budget = remaining_seconds()
+            assert budget is not None and 0 < budget <= timeout
+            try:
+                release.wait(timeout=3)
+            finally:
+                finished.set()
+
+    original_iter = StubTraceSource.iter_traces
+    original_score = StubScorer.score
+
+    def source_iter(self):
+        finish_late("ingest")
+        yield from original_iter(self)
+
+    def replay(
+        trace_input: TraceInput, config: ReplayConfig, tool_cache: ToolCache
+    ) -> ReplayOutput:
+        finish_late("replay")
+        return ReplayOutput(text="late replay")
+
+    def score(self, case):
+        finish_late("score")
+        return original_score(self, case)
+
+    monkeypatch.setattr(StubTraceSource, "iter_traces", source_iter)
+    monkeypatch.setattr(sys.modules[_RUNNER_FIXTURE_MODULE], "run", replay)
+    monkeypatch.setattr(StubScorer, "score", score)
+    cfg_path = _write_config(tmp_path)
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    cfg["timeouts"][f"{stage}_seconds"] = timeout
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+    try:
+        code, report = _fork_json(tmp_path, cfg_path)
+        assert not finished.is_set()
+    finally:
+        release.set()
+        assert finished.wait(timeout=2)
+
+    assert code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
+    assert report["verdict_state"] == "inconclusive"
+    [failure] = report["failures"]
+    assert failure["code"] == "execution_deadline_exceeded"
+    assert failure["details"] == {"timeout_stage": stage, "timeout_seconds": timeout}
+    order = ["ingest", "replay", "score"]
+    assert calls == order[: order.index(configured_stage) + 1]
 
 
 def test_fork_applies_each_cohort_limit_before_replay(

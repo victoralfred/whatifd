@@ -262,6 +262,20 @@ _REGISTRY_BUILDER: dict[str, FindingCodeSpec] = {
         derived_from_failures_expectation="always",
         description="Replay requires a complete and valid provider snapshot.",
     ),
+    "execution_deadline_exceeded": FindingCodeSpec(
+        severity="blocks_all",
+        message_template="evaluation exceeded the {timeout_stage} deadline ({timeout_seconds}s)",
+        required_details=("timeout_stage", "timeout_seconds"),
+        derived_from_failures_expectation="always",
+        description="A run stopped at its deadline cannot support a completed verdict.",
+    ),
+    "runner_cleanup_failed": FindingCodeSpec(
+        severity="blocks_all",
+        message_template="could not confirm replay runner teardown",
+        required_details=(),
+        derived_from_failures_expectation="always",
+        description="Stop the run when the supervisor cannot confirm teardown.",
+    ),
     "cache_corruption_detected": FindingCodeSpec(
         severity="blocks_all",
         message_template="cache corruption detected at {cache_path}; verdict cannot be trusted",

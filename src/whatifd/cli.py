@@ -258,13 +258,13 @@ def _compute_config_hash(cfg: WhatifConfig) -> str:
 
 
 def _close_runner(runner: object) -> None:
-    """Best-effort deterministic teardown for a stateful runner.
+    """Close supervised runners and surface unconfirmed teardown."""
+    from whatifd.exec_runner import ExecRunner
+    from whatifd.isolated_runner import IsolatedRunner
 
-    The `exec:` lane's `ExecRunner` owns a child process and MUST be closed
-    (send `shutdown`, then SIGTERM→SIGKILL); stateless `python:` runners have
-    no `close()` and this is a no-op. Teardown never raises — a cleanup
-    failure must not mask the run's verdict (cardinal #1).
-    """
+    if isinstance(runner, (ExecRunner, IsolatedRunner)):
+        runner.close()
+        return
     close = getattr(runner, "close", None)
     if callable(close):
         with contextlib.suppress(Exception):
@@ -349,7 +349,9 @@ def _run_fork_pipeline(
     from whatifd.adapters import AdapterFactoryError, build_scorer, build_trace_source
     from whatifd.cache.summary import CachePolicySnapshot, CacheSummary
     from whatifd.cli_pipeline import build_delta_fn
-    from whatifd.pipeline import run_pipeline
+    from whatifd.deadlines import Deadline, DeadlineExceededError, call_with_deadline
+    from whatifd.exec_runner import RunnerCleanupError
+    from whatifd.pipeline import run_pipeline, runner_cleanup_failure_report
     from whatifd.render.markdown import render_full_report
     from whatifd.runner_loader import RunnerLoadError, load_runner
     from whatifd.serialization import assert_no_unredacted_sensitive, encode_report_v01
@@ -365,13 +367,21 @@ def _run_fork_pipeline(
     )
 
     started_at = datetime.datetime.now(datetime.UTC)
+    run_deadline = Deadline.after("run", cfg.timeouts.run_seconds)
     if require_isolated_runner and not cfg.target.runner.startswith("oci:"):
         typer.echo("whatifd: setup failure: target.runner must use oci: isolation.", err=True)
         return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
     try:
-        trace_source = build_trace_source(cfg.source)
-        scorer = build_scorer(cfg.scorer)
-        loaded_runner = load_runner(cfg.target.runner, require_isolation=require_isolated_runner)
+        trace_source = call_with_deadline(lambda: build_trace_source(cfg.source), run_deadline)
+        scorer = call_with_deadline(lambda: build_scorer(cfg.scorer), run_deadline)
+        scorer_metadata = call_with_deadline(scorer.adapter_metadata, run_deadline)
+        loaded_runner = call_with_deadline(
+            lambda: load_runner(cfg.target.runner, require_isolation=require_isolated_runner),
+            run_deadline,
+        )
+    except DeadlineExceededError:
+        typer.echo("whatifd: run deadline expired during setup.", err=True)
+        return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
     except RunnerLoadError:
         typer.echo(
             "whatifd: setup failure: check target.runner and its configured runtime.", err=True
@@ -388,6 +398,8 @@ def _run_fork_pipeline(
         scorer=scorer,
         change=cfg.change,
         replay_timeout_seconds=cfg.timeouts.replay_seconds,
+        score_timeout_seconds=cfg.timeouts.score_seconds,
+        run_deadline=run_deadline,
     )
 
     # v0.1 floor + policy come from `cfg.decision`; the cli-pipeline
@@ -452,11 +464,11 @@ def _run_fork_pipeline(
         # first-trace rubric+prompt hashes; cascade-catalog entry
         # "Phase 11: scorer projection through run_pipeline".
         judge=JudgeMethodDisclosure(
-            scorer=scorer.adapter_metadata().adapter_id,
-            scorer_version=scorer.adapter_metadata().package_version,
+            scorer=scorer_metadata.adapter_id,
+            scorer_version=scorer_metadata.package_version,
             judge_provider=cfg.scorer.adapter,
             judge_model=cfg.scorer.adapter,
-            judge_model_version=scorer.adapter_metadata().sdk_version,
+            judge_model_version=scorer_metadata.sdk_version,
             rendered_prompt_hash="v01-cli-placeholder-no-scorecase",
             rubric_hash="v01-cli-placeholder-no-scorecase",
             scorer_cache_enabled=cfg.scorer.cache_mode != "off",
@@ -543,28 +555,30 @@ def _run_fork_pipeline(
     )
 
     try:
-        report = run_pipeline(
-            trace_source,
-            delta_fn=delta_fn,
-            floor=floor,
-            policy=policy,
-            runtime=runtime,
-            methodology=methodology,
-            cache_summary=cache_summary,
-            selection=cfg.selection,
+        try:
+            report = run_pipeline(
+                trace_source,
+                delta_fn=delta_fn,
+                floor=floor,
+                policy=policy,
+                runtime=runtime,
+                methodology=methodology,
+                cache_summary=cache_summary,
+                selection=cfg.selection,
+                ingest_timeout_seconds=cfg.timeouts.ingest_seconds,
+                run_deadline=run_deadline,
+            )
+        finally:
+            _close_runner(loaded_runner.callable_)
+    except RunnerCleanupError:
+        report = runner_cleanup_failure_report(
+            runtime=runtime, methodology=methodology, cache_summary=cache_summary
         )
     except Exception:  # boundary catch; cardinal #1
         typer.echo(
             "whatifd: pipeline error while accessing the configured source or runner.", err=True
         )
         return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
-    finally:
-        # A stateful runner (exec: lane) spawns its child lazily inside
-        # run_pipeline; close it deterministically here, on success or
-        # failure. Stateless python: runners are a no-op. This is the
-        # session-teardown hook the cascade-catalog "exec: runner lane"
-        # entry requires to land WITH ExecRunner.
-        _close_runner(loaded_runner.callable_)
 
     # Cardinal #5 structural defense: walk the report tree before
     # serialization. The encoder's reject-unwrapped-Sensitive in
@@ -952,6 +966,7 @@ def exec_check(
     readable message + setup-failure exit code, never a raw traceback.
     """
     from whatifd.contract import ReplayConfig, ToolCache, TraceInput
+    from whatifd.deadlines import DeadlineExceededError
     from whatifd.exec_runner import PROTOCOL, ExecRunner, ExecRunnerError
     from whatifd.runner_loader import RunnerLoadError, load_runner
 
@@ -984,32 +999,22 @@ def exec_check(
     probe = TraceInput(user_message="whatifd exec-check probe", metadata={})
     cfg = ReplayConfig(system_prompt=None, model=None, overrides={})
 
-    conformed = False
-    fail_exc: ExecRunnerError | None = None
-    # `close()` in a `finally` so the child is never leaked — not on an
-    # ExecRunnerError, and not on an unexpected exception between start() and
-    # the success path either (the gap the prior structure left open).
     try:
-        runner.start()
-        typer.echo(
-            f"  ok  handshake — runner {runner.runner_name or '?'} "
-            f"v{runner.runner_version or '?'} ({PROTOCOL})"
-        )
-        out = runner(probe, cfg, probe_cache)
-        typer.echo(
-            f"  ok  replay — got ReplayOutput "
-            f"(text {len(out.text)} chars, {len(out.tool_spans)} tool span(s))"
-        )
-        conformed = True
-    except ExecRunnerError as exc:
-        fail_exc = exc
-    finally:
-        runner.close()
-
-    if not conformed:
-        typer.echo(f"  FAIL  {fail_exc}", err=True)
+        with runner:
+            runner.start()
+            typer.echo(
+                f"  ok  handshake — runner {runner.runner_name or '?'} "
+                f"v{runner.runner_version or '?'} ({PROTOCOL})"
+            )
+            out = runner(probe, cfg, probe_cache)
+            typer.echo(
+                f"  ok  replay — got ReplayOutput "
+                f"(text {len(out.text)} chars, {len(out.tool_spans)} tool span(s))"
+            )
+    except (ExecRunnerError, DeadlineExceededError) as exc:
+        typer.echo(f"  FAIL  {exc}", err=True)
         typer.echo("whatifd exec-check: runner does NOT conform.", err=True)
-        raise typer.Exit(code=EXIT_INCONCLUSIVE_OR_SETUP_FAILURE) from fail_exc
+        raise typer.Exit(code=EXIT_INCONCLUSIVE_OR_SETUP_FAILURE) from exc
 
     typer.echo("  ok  shutdown")
     typer.echo("whatifd exec-check: runner conforms to whatifd-exec/1.")

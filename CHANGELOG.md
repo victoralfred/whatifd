@@ -21,6 +21,8 @@ change is called out under `### Changed (BREAKING)`.
 
 ### Fixed
 
+- Datadog exports retain records on a terminal page with `meta.page: null`. Invalid or interrupted pagination stops the run before replay with an actionable diagnostic.
+- `whatifd fork` enforces ingest, replay, score, and run deadlines. A timed-out process runner is reaped before another trace starts, and late Python callbacks cannot supply verdict evidence.
 - Claude doctrine review can inspect unchanged code at the pinned PR revision and requires a source reference for every published blocker.
 - Claude doctrine review comments show the verdict rationale, blocking issues, citations, and suggestions when returned by Claude. Provider error payloads stay private.
 - Langfuse Cloud trace ingestion uses Observations v2, reconstructs spans across cursor pages, and stops on incomplete exports or unsafe query bounds.

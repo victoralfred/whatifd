@@ -7,7 +7,7 @@ over the documented endpoints:
 - `GET  /api/v2/llm-obs/v1/spans/events`          (list)
 - `POST /api/v2/llm-obs/v1/spans/events/search`   (filtered)
 
-https://docs.datadoghq.com/llm_observability/evaluations/export_api/
+https://docs.datadoghq.com/llm_observability/investigate/export_api/
 
 `httpx` is imported lazily (the `[live]` extra) so importing
 `whatifd_datadog` core stays dependency-light and offline-testable.
@@ -26,26 +26,65 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import TypedDict, cast
+from math import isfinite
 
-
-class PageMeta(TypedDict, total=False):
-    after: str
-
-
-class Meta(TypedDict, total=False):
-    page: PageMeta
-
-
-class ExportResponse(TypedDict, total=False):
-    data: list[dict[str, object]]
-    meta: Meta
-
+from whatifd.adapters.protocols import TraceSourceError
+from whatifd.deadlines import remaining_seconds
 
 _LIST_PATH = "/api/v2/llm-obs/v1/spans/events"
 # The Export API caps `page[limit]` at 5000; default to a conservative page.
 _DEFAULT_PAGE_LIMIT = 1000
 _MAX_PAGE_LIMIT = 5000
+_DEFAULT_MAX_PAGES = 100
+
+
+def _decode_page(body: object, *, limit: int) -> tuple[list[dict[str, object]], str | None]:
+    if not isinstance(body, dict):
+        raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE)
+    meta = body.get("meta", {})
+    if not isinstance(meta, dict):
+        raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE)
+    status = meta.get("status", "done")
+    if status == "timeout":
+        raise TraceSourceError(TraceSourceError.Reason.REQUEST_TIMEOUT)
+    data = body.get("data")
+    if status != "done" or body.get("errors") or not isinstance(data, list) or len(data) > limit:
+        raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE)
+    events: list[dict[str, object]] = []
+    for event in data:
+        if not isinstance(event, dict):
+            raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE)
+        attributes = event.get("attributes")
+        if not isinstance(attributes, dict) or not isinstance(attributes.get("trace_id"), str):
+            raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE)
+        if not attributes["trace_id"].strip():
+            raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE)
+        events.append(event)
+
+    page = meta.get("page")
+    if page is not None and not isinstance(page, dict):
+        raise TraceSourceError(TraceSourceError.Reason.PAGINATION)
+    cursor = page.get("after") if page is not None else None
+    if cursor is not None and (
+        not isinstance(cursor, str) or not cursor.strip() or len(cursor) > 8192 or not events
+    ):
+        raise TraceSourceError(TraceSourceError.Reason.PAGINATION)
+    links = body.get("links")
+    if links is not None and (
+        not isinstance(links, dict) or (links.get("next") and cursor is None)
+    ):
+        raise TraceSourceError(TraceSourceError.Reason.PAGINATION)
+    return events, cursor
+
+
+def _http_error(status: int) -> TraceSourceError:
+    if status in {401, 403}:
+        reason = TraceSourceError.Reason.AUTHENTICATION
+    elif status == 429:
+        reason = TraceSourceError.Reason.RATE_LIMITED
+    else:
+        reason = TraceSourceError.Reason.REQUEST_FAILED
+    return TraceSourceError(reason, http_status=status)
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +101,7 @@ class DatadogExportClient:
     app_key: str
     site: str = "datadoghq.com"
     timeout_seconds: float = 30.0
+    max_pages: int = _DEFAULT_MAX_PAGES
 
     @property
     def base_url(self) -> str:
@@ -86,17 +126,18 @@ class DatadogExportClient:
         """Yield successive pages of raw span-event objects (JSON:API `data`).
 
         Each yielded item is one page: a list of `{id, type, attributes}`
-        objects. Pagination follows `meta.page.after` (cursor). Raises
-        `RuntimeError` if `httpx` is not installed.
+        objects. Exhaust the iterator to confirm snapshot completeness.
+        Invalid responses and interrupted exports raise `TraceSourceError`.
         """
         try:
             import httpx  # type: ignore[import-not-found,unused-ignore]
-        except ImportError as exc:  # pragma: no cover - exercised only without [live]
-            raise RuntimeError(
-                "whatifd-datadog's Export API client requires `httpx`. Install "
-                "with `pip install whatifd-datadog[live]`."
-            ) from exc
+        except ImportError:  # pragma: no cover - exercised only without [live]
+            raise TraceSourceError(TraceSourceError.Reason.DATADOG_CLIENT_SETUP) from None
 
+        if page_limit < 1 or self.max_pages < 1:
+            raise TraceSourceError(TraceSourceError.Reason.PAGINATION)
+        if not isfinite(self.timeout_seconds) or self.timeout_seconds <= 0:
+            raise TraceSourceError(TraceSourceError.Reason.REQUEST_TIMEOUT)
         limit = min(page_limit, _MAX_PAGE_LIMIT)
         params: dict[str, str | int] = {
             "filter[from]": from_ts,
@@ -112,18 +153,39 @@ class DatadogExportClient:
             base_url=self.base_url, headers=self._headers(), timeout=self.timeout_seconds
         ) as http:
             cursor: str | None = None
-            while True:
+            seen_cursors: set[str] = set()
+            for page_number in range(1, self.max_pages + 1):
                 page_params = dict(params)
                 if cursor is not None:
                     page_params["page[cursor]"] = cursor
-                resp = http.get(_LIST_PATH, params=page_params)
-                resp.raise_for_status()
-                body = cast(ExportResponse, resp.json())
-                data = body.get("data", [])
-                yield list(data)
-                cursor = body.get("meta", {}).get("page", {}).get("after")
-                if not cursor or not data:
+                remaining = remaining_seconds()
+                timeout = (
+                    self.timeout_seconds
+                    if remaining is None
+                    else min(remaining, self.timeout_seconds)
+                )
+                try:
+                    resp = http.get(_LIST_PATH, params=page_params, timeout=timeout)
+                    resp.raise_for_status()
+                    body: object = resp.json()
+                except httpx.HTTPStatusError as exc:
+                    raise _http_error(exc.response.status_code) from None
+                except httpx.TimeoutException:
+                    raise TraceSourceError(TraceSourceError.Reason.REQUEST_TIMEOUT) from None
+                except httpx.RequestError:
+                    raise TraceSourceError(TraceSourceError.Reason.REQUEST_FAILED) from None
+                except (ValueError, RecursionError):
+                    raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE) from None
+                data, cursor = _decode_page(body, limit=limit)
+                if cursor is None:
+                    yield data
                     return
+                if cursor in seen_cursors:
+                    raise TraceSourceError(TraceSourceError.Reason.PAGINATION)
+                if page_number == self.max_pages:
+                    raise TraceSourceError(TraceSourceError.Reason.PAGE_LIMIT)
+                seen_cursors.add(cursor)
+                yield data
 
 
 def _normalize_event(event: dict[str, object]) -> dict[str, object]:

@@ -70,14 +70,12 @@ target:
   its sha256 in the run manifest, and spawns the child once per **session**
   (persistent mode is the only mode; "oneshot" is just a session of length 1
   — one protocol, no mode flag).
-- Pipes: parent→child on stdin, child→parent on stdout, both line-buffered
-  UTF-8 NDJSON (exactly one JSON object per `\n`-terminated line; no frame
-  may contain a raw newline — JSON string escaping handles content).
-  **stderr is the child's free log channel**, captured to whatifd's debug log,
-  never parsed.
-- Child lifetime: parent sends `shutdown` after the last replay and waits
-  `min(5s, replay_seconds)` before SIGTERM→SIGKILL. Child exit before
-  `shutdown` ⇒ failure (see §6).
+- Pipes carry UTF-8 NDJSON over stdin and stdout. Each line contains one
+  JSON object and is limited to 4 MiB, excluding the newline. stderr is
+  discarded.
+- The parent requests shutdown and gives the child one second to exit.
+  When shutdown fails, it kills the process group and gives the child one
+  second to reap. An unconfirmed teardown blocks the run.
 
 ## 4. Wire messages
 
@@ -97,9 +95,9 @@ Parent replies:
 {"v":1,"type":"hello_ack","whatifd_version":"0.4.0","session_id":"<uuid>","tool_cache_policy":"use-original"}
 ```
 
-`runner_name`/`runner_version` + executable sha256 + argv are recorded for
-the report (§7). A child whose first line is not a valid `hello` within 10s
-fails the run at setup (no per-trace retries — the binary is broken).
+The parent retains `runner_name` and `runner_version` for the session.
+The child has up to ten seconds to complete the handshake, within the
+remaining replay and run budgets.
 
 ### 4.2 Replay request (parent → child), one per selected trace
 
@@ -177,19 +175,18 @@ clean shutdown is logged, not failed.
 
 ## 5. Timeouts
 
-The existing `timeouts.replay_seconds` budget applies **per replay_request,
-wall-clock, inclusive of tool callbacks** (callback time is the parent's own
-lookup, microseconds in practice). Expiry ⇒ existing `runner_timeout`
-failure carrying `timeout_seconds`, the in-flight request is abandoned, and —
-because a stuck child may be wedged — the parent restarts the child for the
-next trace and increments `runtime`'s restart counter (§7). Handshake
-timeout (10s) and shutdown grace are fixed protocol constants in v1.
+The wall-clock replay budget covers startup, protocol reads and writes,
+and tool callbacks. The parent requires the active request ID on every
+lookup, response, and error. On expiry, the parent records `runner_timeout`,
+terminates and reaps the failed session, and starts a fresh one for the next
+trace. An expired run budget ends evaluation.
 
 ## 6. Failure mapping (uses the shipped registry)
 
 | Event | `failures[].code` | stage/scope | retryable |
 |---|---|---|---|
-| per-replay deadline exceeded | `runner_timeout` | replay/trace | true |
+| per-replay deadline exceeded | `runner_timeout` | replay/trace | false |
+| supervisor cannot confirm teardown | `runner_cleanup_failed` | replay/run | false |
 | child `replay_error` (incl. its `tool_cache_miss`) | as declared / `runner_exception` | replay/trace | per registry |
 | malformed frame, unknown child `type`, duplicate `replay_response`, child died mid-request | **`runner_protocol_error`** *(proposed new registry entry: stage replay, scope trace, retryable false; `details`: `raw_excerpt` ≤ 256 chars, `violation`)* | replay/trace | false |
 | invalid `hello` / spawn failure | setup failure → CLI exit 2 (existing `InvalidRunnerTarget`-class path) | run | — |

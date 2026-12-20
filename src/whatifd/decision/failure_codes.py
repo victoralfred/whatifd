@@ -61,6 +61,20 @@ class FailureCodeSpec:
 
 
 _REGISTRY_BUILDER: dict[str, FailureCodeSpec] = {
+    "execution_deadline_exceeded": FailureCodeSpec(
+        stage="decision",
+        default_scope="run",
+        required_details=("timeout_stage", "timeout_seconds"),
+        retryable_default=False,
+        description="A stage or run deadline ended evaluation before a complete verdict.",
+    ),
+    "runner_cleanup_failed": FailureCodeSpec(
+        stage="replay",
+        default_scope="run",
+        required_details=(),
+        retryable_default=False,
+        description="The replay supervisor could not confirm teardown.",
+    ),
     # ----- ingest stage ---------------------------------------------------
     "source_snapshot_unavailable": FailureCodeSpec(
         stage="ingest",

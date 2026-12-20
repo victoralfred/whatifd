@@ -7,6 +7,7 @@ the protocol: hello handshake → replay_request → (tool_lookup → tool_resul
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -14,12 +15,14 @@ import pytest
 
 from whatifd.contract import ReplayConfig, ToolCache, TraceInput
 from whatifd.exec_runner import ExecRunner, ExecRunnerError
+from whatifd.replay.kernel import replay_one_trace
+from whatifd.replay.result import ReplayFailure
 from whatifd.runner_loader import RunnerLoadError, load_runner
 
 # A parametric reference child: it interprets `trace_input.user_message` as a
 # command so one script exercises every path.
 _REFERENCE_CHILD = """\
-import sys, json
+import sys, json, os, time
 
 def send(o):
     sys.stdout.write(json.dumps(o) + "\\n"); sys.stdout.flush()
@@ -50,6 +53,11 @@ while True:
               "message":"upstream 500","retryable":False,"details":{}})
     elif msg == "badtype":
         send({"v":1,"type":"surprise","request_id":rid})
+    elif msg == "slow":
+        time.sleep(10)
+    elif msg == "identity":
+        send({"v":1,"type":"replay_response","request_id":rid,
+              "output":{"text":str(os.getpid()) + ":" + rid}})
     else:
         send({"v":1,"type":"replay_response","request_id":rid,
               "output":{"text":"replayed:" + msg,"tool_spans":[],"metadata":{}}})
@@ -101,6 +109,36 @@ class TestExecRunner:
             second = run(_trace("b"), _cfg(), ToolCache())
         assert first.text == "replayed:a"
         assert second.text == "replayed:b"
+
+    def test_deadline_reaps_child_and_next_request_uses_new_session(self, tmp_path: Path) -> None:
+        with ExecRunner(_child(tmp_path, _REFERENCE_CHILD)) as run:
+
+            def identity() -> tuple[int, str]:
+                pid, request_id = run(_trace("identity"), _cfg(), ToolCache()).text.split(":")
+                return int(pid), request_id
+
+            first_pid, first_id = identity()
+            second_pid, second_id = identity()
+            assert second_pid == first_pid
+            assert second_id != first_id
+
+            result = replay_one_trace(
+                trace_id="slow",
+                cohort="baseline",
+                trace_input=_trace("slow"),
+                config=_cfg(),
+                tool_cache=ToolCache(),
+                runner=run,
+                timeout_seconds=0.1,
+                stop_on_timeout=True,
+            )
+            assert isinstance(result, ReplayFailure)
+            assert result.code == "runner_timeout"
+            with pytest.raises(ChildProcessError):
+                os.waitpid(first_pid, os.WNOHANG)
+            next_pid, next_id = identity()
+            assert next_pid != first_pid
+            assert next_id not in {first_id, second_id}
 
     def test_tool_lookup_hit_answered_in_core(self, tmp_path: Path) -> None:
         # Seed the cache so the canonical lookup for ("search", {"q":"refund"})

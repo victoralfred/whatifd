@@ -100,6 +100,10 @@ class TraceSourceError(ValueError):
         REQUEST_FAILED = "request failed. Check provider availability and connectivity."
         INVALID_RESPONSE = "returned malformed data. Check the provider's export format."
         PAGINATION = "returned invalid pagination. Retry the export."
+        PAGE_LIMIT = "exceeded the page budget. Narrow the export window."
+        REQUEST_TIMEOUT = (
+            "timed out while collecting the snapshot. Narrow the export window or retry."
+        )
         OBSERVATION_LIMIT = "exceeded the observation limit. Narrow the Langfuse query window."
         INVALID_WINDOW = "requires increasing, timezone-aware Langfuse query bounds."
         LEGACY_UNAVAILABLE = (
@@ -108,6 +112,7 @@ class TraceSourceError(ValueError):
         CLIENT_SETUP = (
             "could not initialize the Langfuse SDK. Check LANGFUSE_HOST and the installed SDK."
         )
+        DATADOG_CLIENT_SETUP = "requires HTTPX. Install the whatifd-datadog[live] extra."
 
     def __init__(
         self,

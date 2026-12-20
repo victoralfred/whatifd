@@ -95,8 +95,14 @@ The agent's final response.
 
 Sync and async runners are **not interchangeable**. Pick one for your project:
 
-- **Sync runner** → `whatifd.replay.kernel.replay_one_trace` runs you on a `ThreadPoolExecutor` worker.
-- **Async runner** → `whatifd.replay.kernel_async.replay_one_trace_async` awaits you directly with portable `asyncio.wait_for(timeout=...)` cancellation.
+- **Sync runner** → `whatifd.replay.kernel.replay_one_trace` runs your callable in a worker with a cooperative deadline.
+- **Async runner** → `whatifd.replay.kernel_async.replay_one_trace_async` awaits your callable and sends cancellation at the deadline. Close resources in your cancellation path.
+
+Use `whatifd.deadlines.remaining_seconds()` to set I/O timeouts and stop
+starting new work when the replay deadline expires. A timed-out callback
+may keep running until it cooperates. The CLI ends the run as Inconclusive
+and discards late results. Use a supervised `exec:` or `oci:` runner when
+replay requires process teardown.
 
 Detection happens at runner-target import time when the CLI loads `python:<module>:<attr>`. If you return a coroutine from a function declared as a sync `Runner`, the kernel treats it as a value (and likely fails the `isinstance(out, ReplayOutput)` check downstream). Match the protocol you declared.
 

@@ -45,10 +45,12 @@ def test_disposable_runner_has_only_local_tool_capabilities(
     finish = (
         "sleep 30\n"
         if stall
-        else """echo '{"v":1,"type":"tool_lookup","request_id":"r-0","lookup_id":"l-0","tool_name":"read","args":{}}'
+        else r"""request_id=$(printf '%s\n' "$request" | sed -n 's/.*"request_id":"\(r-[a-f0-9]*\)".*/\1/p')
+test -n "$request_id"
+printf '{"v":1,"type":"tool_lookup","request_id":"%s","lookup_id":"l-0","tool_name":"read","args":{}}\n' "$request_id"
 read -r result
 case "$result" in *recorded-only*) ;; *) exit 1 ;; esac
-echo '{"v":1,"type":"replay_response","request_id":"r-0","output":{"text":"confined"}}'
+printf '{"v":1,"type":"replay_response","request_id":"%s","output":{"text":"confined"}}\n' "$request_id"
 """
     )
     (tmp_path / "probe.sh").write_text(

@@ -8,6 +8,7 @@ from collections.abc import Generator, Iterator
 
 from whatifd.adapters.protocols import RawTrace
 from whatifd.config import SelectionConfig
+from whatifd.deadlines import remaining_seconds
 from whatifd.decision.finding_codes import make_decision_finding
 from whatifd.serialization.canonical import canonical_json_bytes
 from whatifd.types.finding import DecisionFinding
@@ -106,6 +107,7 @@ def select_traces(
 
     try:
         for index, trace in enumerate(traces):
+            remaining_seconds()
             if config is not None and index == config.max_source_traces:
                 raise SelectionScanLimitError(config.max_source_traces)
             scanned += 1

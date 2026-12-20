@@ -17,7 +17,7 @@ into a multi-line message named-fields-and-suggestions.
   - `decision` — verdict policy thresholds (mirrors v0.1's
     internal `DecisionPolicy` fields).
   - `reporting` — output profile + forensic acknowledgment block.
-  - `timeouts` — replay / score wall-clock budgets.
+  - `timeouts` — ingest, replay, score, and whole-run budgets.
 
 ## Two-affirmation rule (cardinal #7)
 
@@ -477,8 +477,10 @@ class ReportingConfig(BaseModel):
 class TimeoutsConfig(BaseModel):
     model_config = _STRICT
 
+    ingest_seconds: float = Field(120.0, gt=0.0, allow_inf_nan=False)
     replay_seconds: float = Field(60.0, gt=0.0, allow_inf_nan=False)
     score_seconds: float = Field(30.0, gt=0.0, allow_inf_nan=False)
+    run_seconds: float = Field(3600.0, gt=0.0, allow_inf_nan=False)
 
 
 # ---------------------------------------------------------------------------
@@ -672,6 +674,8 @@ _HINTS: dict[tuple[str, str], str] = {
     ),
     ("timeouts.replay_seconds", "greater_than"): ("timeouts.replay_seconds must be > 0."),
     ("timeouts.score_seconds", "greater_than"): ("timeouts.score_seconds must be > 0."),
+    ("timeouts.ingest_seconds", "greater_than"): ("timeouts.ingest_seconds must be > 0."),
+    ("timeouts.run_seconds", "greater_than"): ("timeouts.run_seconds must be > 0."),
     # Pydantic emits `model_validator` errors with `loc=
     # ('reporting',)` because the validator is attached to the
     # `ReportingConfig` field on `WhatifConfig`. The `loc` tuple

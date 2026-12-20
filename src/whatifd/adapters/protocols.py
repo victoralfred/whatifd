@@ -206,8 +206,8 @@ class RawTrace(BaseModel):
     skip_reason: str | None = Field(
         default=None,
         description=(
-            "Non-None when the trace is structurally unusable. Surfaces in "
-            "`FailureRecord` rather than silently dropping the row."
+            "Non-None when the trace is structurally unusable. Adapters may supply custom "
+            "reasons. Only registered TraceSkipReason strings are included verbatim in reports."
         ),
     )
 

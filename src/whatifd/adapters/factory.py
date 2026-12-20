@@ -258,6 +258,7 @@ def _build_langfuse_source(cfg: SourceConfig) -> TraceSource:
     def connect() -> LangfuseAPI:
         # Initialize at ingestion so the pipeline can report setup failures
         # with the same typed boundary it uses for provider reads.
+        # Both supported SDK lines accept base_url (tested with 4.18 and 5.3).
         try:
             return Langfuse(base_url=host, public_key=public_key, secret_key=secret_key).api
         except Exception as exc:

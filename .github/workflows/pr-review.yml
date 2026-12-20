@@ -94,7 +94,7 @@ jobs:
             # Provider and parser errors can contain private payloads. Use fixed text for them.
             def public_line($limit):
               if type == "string" then
-                gsub("[[:cntrl:]\u202a-\u202e\u2066-\u2069]"; " ")
+                gsub("[[:cntrl:]\u2028-\u202e\u2066-\u2069]"; " ")
                 | gsub("@"; "＠")
                 | gsub("(sk-ant-|gh[pousr]_|github_pat_)[a-zA-Z0-9_-]+"; "[redacted credential]")
                 | gsub("^\\s+|\\s+$"; "")
@@ -134,10 +134,12 @@ jobs:
             2) echo 'verdict=inconclusive' >> "$GITHUB_OUTPUT" ;;
             *) exit 1 ;;
           esac
-          if [[ -s .pr-review/verdict.json ]]; then
-            details="$(jq -ce "$PUBLIC_REVIEW_FILTER" .pr-review/verdict.json)"
-            printf 'details=%s\n' "$details" >> "$GITHUB_OUTPUT"
+          details='{"summary":"The reviewer produced no structured response. Check the trusted workflow run and retry."}'
+          if [[ -s .pr-review/verdict.json ]] &&
+            projected="$(jq -sce "(if length == 1 then .[0] else null end) | ($PUBLIC_REVIEW_FILTER)" .pr-review/verdict.json 2>/dev/null)"; then
+            details="$projected"
           fi
+          printf 'details=%s\n' "$details" >> "$GITHUB_OUTPUT"
 
   publish:
     needs: review

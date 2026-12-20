@@ -8,7 +8,7 @@ import pytest
 from whatifd_inspect_ai import InspectAIScorer
 from whatifd_phoenix import PhoenixTraceSource
 
-from whatifd.adapters.protocols import TraceSourceError
+from whatifd.adapters.protocols import TraceSkipReason, TraceSourceError
 from whatifd.adapters.stub import StubTraceSource, StubTraceSpec
 from whatifd.contract import (
     ReplayConfig,
@@ -58,6 +58,29 @@ def test_fork_report_does_not_expose_exception_messages_or_source_ids() -> None:
     assert failure.details["exc_type"] == "RuntimeError"
     assert failure.details["reason"] == "evaluation_failed"
     assert report.runtime.sensitive_unwraps
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        ("root_content_missing", "root_content_missing"),
+        (TraceSkipReason.ROOT_CONTENT_MISSING, "root_content_missing"),
+        ("PRIVATE_CUSTOM_ADAPTER_REASON", "source_marked_unusable"),
+    ],
+)
+def test_source_skip_reason_keeps_registered_strings_and_redacts_extensions(
+    reason: str, expected: str
+) -> None:
+    def replay(_trace):
+        pytest.fail("a structurally unusable trace reached replay")
+
+    report = _run(
+        StubTraceSpec("sample", "fixture", "original", cohort="baseline", skip_reason=reason),
+        replay,
+    )
+    [failure] = report.failures
+    assert failure.details["reason"] == expected
+    assert "PRIVATE_CUSTOM_ADAPTER_REASON" not in encode_report_v01(report).decode()
 
 
 def test_missing_phoenix_output_is_reported_without_replaying() -> None:

@@ -45,11 +45,13 @@ from typing import Literal
 from whatifd.adapters.protocols import RawTrace, TraceSkipReason, TraceSource, TraceSourceError
 from whatifd.cache.summary import CacheSummary
 from whatifd.config import SelectionConfig
+from whatifd.deadlines import Deadline, DeadlineExceededError, call_with_deadline
 from whatifd.decision.failure_codes import make_failure_record
 from whatifd.decision.finding_codes import make_decision_finding
 from whatifd.decision.floor import compute_cohort_floor_failures
 from whatifd.decision.guards.endpoint_evidence import SEVERE_DELTA, active_endpoints, endpoint_count
 from whatifd.decision.verdict import compute_verdict
+from whatifd.exec_runner import RunnerCleanupError
 from whatifd.replay.closure_errors import (
     _ReplayStageError,
     _ScorerStructuralError,
@@ -115,6 +117,8 @@ def run_pipeline(
     methodology: MethodologyDisclosure,
     cache_summary: CacheSummary,
     selection: SelectionConfig | None = None,
+    ingest_timeout_seconds: float | None = None,
+    run_deadline: Deadline | None = None,
 ) -> ReportV01:
     """Drive the pipeline end-to-end and return a `ReportV01`.
 
@@ -122,18 +126,87 @@ def run_pipeline(
     score scale. `selection=None` accepts an already selected source;
     the CLI always passes the configured selection.
     """
-    with sensitive_unwrap_scope() as audit:
-        report = _run_pipeline(
-            trace_source,
-            delta_fn=delta_fn,
-            floor=floor,
-            policy=policy,
-            runtime=runtime,
-            methodology=methodology,
-            cache_summary=cache_summary,
-            selection=selection,
+    runtime = replace(runtime, trust_floor=floor, decision_policy=policy)
+    if selection is not None:
+        runtime = replace(runtime, selection_seed=selection.seed)
+    ingest_deadline = run_deadline
+    if ingest_timeout_seconds is not None:
+        ingest_deadline = (
+            run_deadline.limit("ingest", ingest_timeout_seconds)
+            if run_deadline is not None
+            else Deadline.after("ingest", ingest_timeout_seconds)
         )
+    with sensitive_unwrap_scope() as audit:
+        try:
+            report = _run_pipeline(
+                trace_source,
+                delta_fn=delta_fn,
+                floor=floor,
+                policy=policy,
+                runtime=runtime,
+                methodology=methodology,
+                cache_summary=cache_summary,
+                selection=selection,
+                ingest_deadline=ingest_deadline,
+                run_deadline=run_deadline,
+            )
+            if run_deadline is not None:
+                run_deadline.remaining()
+        except DeadlineExceededError as exc:
+            report = _blocked_run_report(
+                make_failure_record(
+                    "execution_deadline_exceeded",
+                    id="execution_deadline_exceeded",
+                    message=f"The run stopped at the {exc.stage} deadline.",
+                    details={"timeout_stage": exc.stage, "timeout_seconds": exc.seconds},
+                ),
+                runtime=runtime,
+                methodology=methodology,
+                cache_summary=cache_summary,
+            )
+        except RunnerCleanupError:
+            report = runner_cleanup_failure_report(
+                runtime=runtime, methodology=methodology, cache_summary=cache_summary
+            )
     return replace(report, runtime=replace(report.runtime, sensitive_unwraps=audit.drain()))
+
+
+def runner_cleanup_failure_report(
+    *, runtime: RunManifest, methodology: MethodologyDisclosure, cache_summary: CacheSummary
+) -> ReportV01:
+    return _blocked_run_report(
+        make_failure_record(
+            "runner_cleanup_failed",
+            id="runner_cleanup_failed",
+            message="The supervisor could not confirm replay runner teardown.",
+        ),
+        runtime=runtime,
+        methodology=methodology,
+        cache_summary=cache_summary,
+    )
+
+
+def _blocked_run_report(
+    failure: FailureRecord,
+    *,
+    runtime: RunManifest,
+    methodology: MethodologyDisclosure,
+    cache_summary: CacheSummary,
+    finding_message: str | None = None,
+) -> ReportV01:
+    finding = make_decision_finding(
+        failure.code,
+        message=finding_message or failure.message,
+        details=failure.details,
+        derived_from_failures=[failure.id],
+    )
+    return project_to_report_v01(
+        Inconclusive(cohort_results=[], findings=[finding], blocking_findings=[finding]),
+        failures=[failure],
+        cache_summary=cache_summary,
+        methodology=methodology,
+        runtime=runtime,
+    )
 
 
 def _run_pipeline(
@@ -146,12 +219,16 @@ def _run_pipeline(
     methodology: MethodologyDisclosure,
     cache_summary: CacheSummary,
     selection: SelectionConfig | None,
+    ingest_deadline: Deadline | None,
+    run_deadline: Deadline | None,
 ) -> ReportV01:
-    runtime = replace(runtime, trust_floor=floor, decision_policy=policy)
-    if selection is not None:
-        runtime = replace(runtime, selection_seed=selection.seed)
     try:
-        raw_traces, selection_findings = select_traces(trace_source.iter_traces(), selection)
+        if ingest_deadline is None:
+            raw_traces, selection_findings = select_traces(trace_source.iter_traces(), selection)
+        else:
+            raw_traces, selection_findings = call_with_deadline(
+                lambda: select_traces(trace_source.iter_traces(), selection), ingest_deadline
+            )
     except (SelectionError, TraceSourceError) as exc:
         details: dict[str, JsonPrimitive]
         if isinstance(exc, TraceSourceError):
@@ -165,22 +242,16 @@ def _run_pipeline(
         else:
             code, message, details = exc.code, str(exc), exc.details
         failure = make_failure_record(code, id=code, message=message, details=details)
-        finding = make_decision_finding(
-            failure.code,
-            message=f"{message} Selection stopped before replay.",
-            details=failure.details,
-            derived_from_failures=[failure.id],
-        )
-        return project_to_report_v01(
-            Inconclusive(cohort_results=[], findings=[finding], blocking_findings=[finding]),
-            failures=[failure],
+        return _blocked_run_report(
+            failure,
             cache_summary=cache_summary,
             methodology=methodology,
             runtime=runtime,
+            finding_message=f"{message} Selection stopped before replay.",
         )
 
     buckets, delta_failures, accounting = _bucket_by_cohort(
-        raw_traces, delta_fn=delta_fn, scorer_id=methodology.judge.scorer
+        raw_traces, delta_fn=delta_fn, scorer_id=methodology.judge.scorer, run_deadline=run_deadline
     )
     cohort_results = tuple(
         _cohort_result_from_bucket(b, policy=policy, floor=floor) for b in buckets
@@ -263,6 +334,7 @@ def _bucket_by_cohort(
     *,
     delta_fn: Callable[[RawTrace], float],
     scorer_id: str,
+    run_deadline: Deadline | None = None,
 ) -> tuple[tuple[_CohortBuckets, ...], list[FailureRecord], list[DecisionFinding]]:
     """Partition selected traces by outcome before computing counts and deltas."""
     counts_by_cohort: dict[str, Counter[_OutcomeState]] = {}
@@ -270,6 +342,8 @@ def _bucket_by_cohort(
     failure_ids_by_cohort: dict[str, list[str]] = {}
     failures: list[FailureRecord] = []
     for index, rt in enumerate(traces, start=1):
+        if run_deadline is not None:
+            run_deadline.remaining()
         outcome = _evaluate_trace(rt, delta_fn, scorer_id, f"trace-{index}")
         counts_by_cohort.setdefault(rt.cohort, Counter())[outcome.state] += 1
         if outcome.delta is not None:
@@ -350,6 +424,8 @@ def _evaluate_trace(
         if not isinstance(delta, (int, float)) or isinstance(delta, bool) or not -1 <= delta <= 1:
             raise _ScorerStructuralError(message="Expected a finite paired score delta in [-1, 1].")
         return _TraceOutcome("scored", delta=delta)
+    except (DeadlineExceededError, RunnerCleanupError):
+        raise
     except Exception as exc:
         details: dict[str, JsonPrimitive] = {
             "cohort": trace.cohort,

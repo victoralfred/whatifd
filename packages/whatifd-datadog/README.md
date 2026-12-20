@@ -61,6 +61,16 @@ The adapter is span-iterator-shaped (like `whatifd-phoenix`): `spans_provider`
 is any zero-arg callable yielding normalized span dicts, so you can wire your
 own transport or feed fixtures in tests with no network.
 
+The [Export API](https://docs.datadoghq.com/llm_observability/investigate/export_api/)
+may return records on a terminal page with `meta.page: null`. The client
+retains those records and follows each continuation cursor at most once.
+The default budget is 100 pages of up to 1,000 spans. Set
+`DatadogExportClient(max_pages=...)` and `make_spans_provider(page_limit=...)`
+for a programmatic export, or narrow the query window. Invalid responses,
+rate limits, and interrupted exports raise a typed source error before the
+adapter emits any traces. Retry a rate-limited export after the provider's
+rate-limit window.
+
 ## Emitting verdict metrics (the sink)
 
 After `whatifd fork` writes its report, push verdict + cohort metrics to

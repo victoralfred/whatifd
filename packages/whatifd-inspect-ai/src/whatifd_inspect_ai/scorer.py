@@ -24,6 +24,7 @@ from whatifd.adapters.protocols import (
 )
 from whatifd.cache.keying import CacheKeyComponents
 from whatifd.contract import ScoreCase
+from whatifd.deadlines import DeadlineExceededError, await_with_deadline
 from whatifd.types.sensitive import Sensitive
 
 _log = logging.getLogger(__name__)
@@ -129,7 +130,9 @@ class InspectAIScorer:
                 # the type from generic Awaitable to Coroutine. Inspect
                 # AI scorers using `async def` produce coroutines, which
                 # is the supported case.
-                result = asyncio.run(result)
+                result = asyncio.run(await_with_deadline(result))
+        except DeadlineExceededError:
+            raise
         except Exception as exc:  # boundary catch; surfaces as cardinal-#1 None-score
             _log.debug("Inspect AIScorer score callback failed.")
             return JudgeResult(

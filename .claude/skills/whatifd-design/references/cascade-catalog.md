@@ -22,6 +22,14 @@ Format per entry:
 
 ## Open cascades (must resolve before schema freeze)
 
+### Audit W11/W12 — complete Datadog snapshots and bounded execution
+
+**Datadog snapshots** Accept absent or null terminal page metadata, preserving the final page. Repeated cursors, invalid envelopes, provider timeouts, and exhausted page budgets stop ingestion before replay. Provider diagnostics use fixed reasons and HTTP status codes.
+
+**Deadlines** The fork CLI applies independent ingest, replay, and score budgets within one monotonic run budget. A timed-out trusted callback ends the run as Inconclusive. Cooperative callbacks use the active deadline for I/O and cleanup.
+
+**Process supervision** The exec transport bounds frame size and uses the same deadline for handshake, callbacks, and reply. Each frame must correlate with its active request. A timed-out session is killed and reaped before reuse. An OCI replay also requires confirmed container removal before further replay. Hard termination of arbitrary in-process Python callbacks remains outside the runner contract.
+
 ### Audit W09/W10 — provider export integrity
 
 **Langfuse window** Assemble Observations v2 rows across cursor pages before replay. Bound the observation window and row count. The CLI uses the previous 24 hours by default. Allow an explicit start and end for repeatable backfills. A provider request error or an incomplete snapshot stops the run before scoring.
@@ -297,7 +305,9 @@ Initial registry (catalog from doctrine):
 
 **Resolution:** drift test in place from Phase 5.5. Phase 9 adds `jsonschema`-library validation. Phase 10 publishes to the public URI. Schema-version bump (v0.1 → v0.2) requires regenerating into `v0.2.schema.json` plus a `whatifd report-migrate` stub.
 
-### Per-trace ThreadPoolExecutor + leaked-thread-on-timeout pattern
+### Historical per-trace thread timeout pattern
+
+**Superseded by audit W12.** The current CLI stops dispatching work after a trusted callback times out. The exec and OCI runners supervise their own sessions and can recover after confirmed teardown.
 
 **Source decision:** Phase 6.3a (PR #44) `whatifd.replay.kernel.replay_one_trace` enforces a wall-clock timeout via `ThreadPoolExecutor(max_workers=1)` + `Future.result(timeout=...)`. Python provides no portable way to kill a running thread, so on timeout the kernel calls `executor.shutdown(wait=False)` and returns immediately — the runner thread keeps running until the runner returns naturally. v0.1 accepts this with documented constraint that runners must be timeout-aware via inner I/O timeouts.
 

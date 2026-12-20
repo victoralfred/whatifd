@@ -32,13 +32,17 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import select
+import signal
 import subprocess
-from threading import Lock
+from threading import RLock
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from whatifd.contract import ReplayConfig, ReplayOutput, ToolCache, TraceInput
-from whatifd.replay.tool_cache import CacheMissError, StrictToolCache
+from whatifd.deadlines import Deadline, DeadlineExceededError
+from whatifd.replay.tool_cache import StrictToolCache
 from whatifd.serialization import canonical_json_bytes
 
 if TYPE_CHECKING:
@@ -46,7 +50,9 @@ if TYPE_CHECKING:
 
 PROTOCOL = "whatifd-exec/1"
 _HELLO_TIMEOUT_S = 10.0
-_SHUTDOWN_GRACE_S = 5.0
+_DEFAULT_REQUEST_TIMEOUT_S = 60.0
+_SHUTDOWN_GRACE_S = 1.0
+_MAX_FRAME_BYTES = 4 * 1024 * 1024
 
 
 class ExecRunnerError(Exception):
@@ -64,6 +70,10 @@ class ExecRunnerError(Exception):
         self.details: dict[str, Any] = dict(details or {})
 
 
+class RunnerCleanupError(ExecRunnerError):
+    """The supervisor could not confirm the prior runner stopped."""
+
+
 class ExecRunner:
     """Stateful `Runner` that drives an `exec:` child over NDJSON stdio.
 
@@ -75,11 +85,11 @@ class ExecRunner:
     """
 
     __slots__ = (
-        "_aborted",
         "_argv",
         "_env",
-        "_launch_lock",
+        "_lock",
         "_proc",
+        "_received",
         "_runner_name",
         "_runner_version",
         "_started",
@@ -90,12 +100,12 @@ class ExecRunner:
             raise ExecRunnerError("exec runner argv is empty.")
         self._argv = list(argv)
         self._env = None if env is None else dict(env)
-        self._proc: subprocess.Popen[str] | None = None
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._received = bytearray()
         self._runner_name: str | None = None
         self._runner_version: str | None = None
         self._started = False
-        self._launch_lock = Lock()
-        self._aborted = False
+        self._lock = RLock()
 
     @property
     def runner_name(self) -> str | None:
@@ -109,37 +119,44 @@ class ExecRunner:
 
     # -- lifecycle ---------------------------------------------------------
 
-    def start(self) -> None:
+    def start(self, *, deadline: Deadline | None = None) -> None:
         """Spawn the child and complete the `hello`/`hello_ack` handshake.
 
         Idempotent: a second call is a no-op. A child whose first line is
         not a valid `hello` within the handshake window fails the run at
         setup (no per-trace retries — a broken binary stays broken).
         """
-        with self._launch_lock:
-            if self._aborted:
-                raise ExecRunnerError("exec runner was stopped before launch.")
+        with self._lock:
             if self._started:
                 return
-            self._spawn()
-
-        hello = self._recv(_HELLO_TIMEOUT_S)
-        if hello.get("type") != "hello" or hello.get("protocol") != PROTOCOL:
-            raise ExecRunnerError(
-                f"exec runner handshake failed: expected a {PROTOCOL!r} `hello` frame first.",
-                details={"raw_excerpt": _excerpt(hello)},
+            handshake = (
+                deadline.limit("replay", _HELLO_TIMEOUT_S)
+                if deadline is not None
+                else Deadline.after("replay", _HELLO_TIMEOUT_S)
             )
-        self._runner_name = _as_str_or_none(hello.get("runner_name"))
-        self._runner_version = _as_str_or_none(hello.get("runner_version"))
-        self._send(
-            {
-                "v": 1,
-                "type": "hello_ack",
-                "whatifd_version": _whatifd_version(),
-                "tool_cache_policy": "use-original",
-            }
-        )
-        self._started = True
+            handshake.remaining()
+            try:
+                self._spawn()
+                hello = self._recv(handshake)
+                if hello.get("type") != "hello" or hello.get("protocol") != PROTOCOL:
+                    raise ExecRunnerError(
+                        f"exec runner handshake failed: expected a {PROTOCOL!r} `hello` frame first."
+                    )
+                self._runner_name = _as_str_or_none(hello.get("runner_name"))
+                self._runner_version = _as_str_or_none(hello.get("runner_version"))
+                self._send(
+                    {
+                        "v": 1,
+                        "type": "hello_ack",
+                        "whatifd_version": _whatifd_version(),
+                        "tool_cache_policy": "use-original",
+                    },
+                    handshake,
+                )
+                self._started = True
+            except BaseException:
+                self.close(force=True)
+                raise
 
     def _spawn(self) -> None:
         try:
@@ -152,9 +169,12 @@ class ExecRunner:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 env=self._env,
-                text=True,
-                bufsize=1,  # line-buffered
+                bufsize=0,
+                start_new_session=True,
             )
+            if self._proc.stdin is not None and self._proc.stdout is not None:
+                os.set_blocking(self._proc.stdin.fileno(), False)
+                os.set_blocking(self._proc.stdout.fileno(), False)
         except (OSError, ValueError) as exc:
             raise ExecRunnerError(
                 f"exec runner could not spawn {self._argv!r}: {exc}. "
@@ -162,37 +182,33 @@ class ExecRunner:
             ) from exc
 
     def close(self, *, force: bool = False) -> None:
-        """Shut the child down: `shutdown` frame, then SIGTERM→SIGKILL."""
-        with self._launch_lock:
-            if force:
-                self._aborted = True
+        """Close the session and reap the child within a bounded grace period."""
+        with self._lock:
             proc = self._proc
-        if proc is None:
-            return
-        try:
-            if proc.poll() is None:
-                if force:
-                    proc.kill()
-                    proc.wait(timeout=_SHUTDOWN_GRACE_S)
-                    return
-                with contextlib.suppress(BrokenPipeError, ValueError, OSError):
-                    self._send({"v": 1, "type": "shutdown"})
-                try:
-                    proc.wait(timeout=_SHUTDOWN_GRACE_S)
-                except subprocess.TimeoutExpired:
-                    proc.terminate()
+            if proc is None:
+                return
+            try:
+                if not force:
+                    grace = Deadline.after("replay", _SHUTDOWN_GRACE_S)
                     try:
-                        proc.wait(timeout=_SHUTDOWN_GRACE_S)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait()
-        finally:
-            for stream in (proc.stdin, proc.stdout, proc.stderr):
-                if stream is not None:
-                    with contextlib.suppress(OSError):
-                        stream.close()
-            self._proc = None
-            self._started = False
+                        self._send({"v": 1, "type": "shutdown"}, grace)
+                        proc.wait(timeout=grace.remaining())
+                        return
+                    except (ExecRunnerError, DeadlineExceededError, subprocess.TimeoutExpired):
+                        pass
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(timeout=_SHUTDOWN_GRACE_S)
+            except (OSError, subprocess.TimeoutExpired):
+                raise RunnerCleanupError("Could not confirm exec runner teardown.") from None
+            finally:
+                for stream in (proc.stdin, proc.stdout):
+                    if stream is not None:
+                        with contextlib.suppress(OSError):
+                            stream.close()
+                self._proc = None
+                self._started = False
+                self._received.clear()
 
     def __enter__(self) -> ExecRunner:
         return self
@@ -207,6 +223,8 @@ class ExecRunner:
         trace_input: TraceInput,
         config: ReplayConfig,
         tool_cache: ToolCache,
+        *,
+        deadline: Deadline | None = None,
     ) -> ReplayOutput:
         """Replay one trace through the child and return its `ReplayOutput`.
 
@@ -216,10 +234,28 @@ class ExecRunner:
         validated through `ReplayOutput`, so the exec lane gets no laxer
         schema than the in-process lane.
         """
-        if not self._started:
-            self.start()
+        deadline = deadline or Deadline.after("replay", _DEFAULT_REQUEST_TIMEOUT_S)
+        if not self._lock.acquire(timeout=deadline.remaining()):
+            raise DeadlineExceededError(deadline.stage, deadline.seconds)
+        try:
+            self.start(deadline=deadline)
+            result = self._replay(trace_input, config, tool_cache, deadline)
+            deadline.remaining()
+            return result
+        except BaseException:
+            self.close(force=True)
+            raise
+        finally:
+            self._lock.release()
 
-        request_id = "r-0"
+    def _replay(
+        self,
+        trace_input: TraceInput,
+        config: ReplayConfig,
+        tool_cache: ToolCache,
+        deadline: Deadline,
+    ) -> ReplayOutput:
+        request_id = f"r-{uuid4().hex}"
         self._send(
             {
                 "v": 1,
@@ -240,20 +276,19 @@ class ExecRunner:
                     "model": config.model,
                     "overrides": dict(config.overrides),
                 },
-            }
+            },
+            deadline,
         )
 
         # Serial callback loop: the child either asks for a tool lookup
         # (answered here, in-core) or returns its final response/error.
         while True:
-            frame = self._recv(None)
+            frame = self._recv(deadline)
+            if frame.get("request_id") != request_id:
+                raise ExecRunnerError("exec runner response does not match the active request.")
             ftype = frame.get("type")
             if ftype == "tool_lookup":
-                try:
-                    self._answer_tool_lookup(frame, request_id, tool_cache)
-                except CacheMissError:
-                    self.close()
-                    raise
+                self._answer_tool_lookup(frame, request_id, tool_cache, deadline)
                 continue
             if ftype == "replay_response":
                 return self._build_output(frame)
@@ -273,7 +308,7 @@ class ExecRunner:
     # -- internals ---------------------------------------------------------
 
     def _answer_tool_lookup(
-        self, frame: Mapping[str, Any], request_id: str, tool_cache: ToolCache
+        self, frame: Mapping[str, Any], request_id: str, tool_cache: ToolCache, deadline: Deadline
     ) -> None:
         tool_name = _as_str_or_none(frame.get("tool_name"))
         args = frame.get("args")
@@ -299,7 +334,7 @@ class ExecRunner:
                 reply["output"] = cached
             else:
                 reply["output_json"] = cached
-        self._send(reply)
+        self._send(reply, deadline)
 
     def _build_output(self, frame: Mapping[str, Any]) -> ReplayOutput:
         output = frame.get("output")
@@ -318,7 +353,7 @@ class ExecRunner:
                 details={"raw_excerpt": _excerpt(output)},
             ) from exc
 
-    def _send(self, frame: dict[str, Any]) -> None:
+    def _send(self, frame: dict[str, Any], deadline: Deadline) -> None:
         proc = self._proc
         if proc is None or proc.stdin is None:
             raise ExecRunnerError("exec runner child is not running (no stdin).")
@@ -329,45 +364,62 @@ class ExecRunner:
         # and routing through `whatifd.serialization` keeps the cardinal-#5
         # `json.dumps` boundary lint satisfied. Sorted keys are irrelevant
         # to the wire (JSON object order is not significant).
-        line = canonical_json_bytes(frame).decode("ascii")
+        line = canonical_json_bytes(frame)
+        if len(line) > _MAX_FRAME_BYTES:
+            raise ExecRunnerError("exec runner request exceeds the protocol frame limit.")
+        pending = memoryview(line + b"\n")
+        fd = proc.stdin.fileno()
         try:
-            proc.stdin.write(line + "\n")
-            proc.stdin.flush()
+            while pending:
+                _, writable, _ = select.select([], [fd], [], deadline.remaining())
+                if not writable:
+                    raise DeadlineExceededError(deadline.stage, deadline.seconds)
+                try:
+                    sent = os.write(fd, pending)
+                except BlockingIOError:
+                    continue
+                pending = pending[sent:]
+        except DeadlineExceededError:
+            raise
         except (BrokenPipeError, OSError) as exc:
             raise ExecRunnerError(
-                f"exec runner child closed its input unexpectedly: {exc}.",
+                "exec runner child closed its input unexpectedly.",
                 details={"died": True},
             ) from exc
 
-    def _recv(self, timeout: float | None) -> dict[str, Any]:
+    def _recv(self, deadline: Deadline) -> dict[str, Any]:
         proc = self._proc
         if proc is None or proc.stdout is None:
             raise ExecRunnerError("exec runner child is not running (no stdout).")
-        if timeout is not None:
-            ready, _, _ = select.select([proc.stdout], [], [], timeout)
+        fd = proc.stdout.fileno()
+        newline = self._received.find(b"\n")
+        while newline == -1:
+            previous_size = len(self._received)
+            if previous_size > _MAX_FRAME_BYTES:
+                raise ExecRunnerError("exec runner sent a frame larger than the protocol limit.")
+            ready, _, _ = select.select([fd], [], [], deadline.remaining())
             if not ready:
+                raise DeadlineExceededError(deadline.stage, deadline.seconds)
+            try:
+                chunk = os.read(fd, min(65536, _MAX_FRAME_BYTES + 1 - previous_size))
+            except BlockingIOError:
+                continue
+            if not chunk:
                 raise ExecRunnerError(
-                    f"exec runner timed out after {timeout:.1f}s waiting for a frame.",
-                    details={"timeout_seconds": timeout},
+                    "exec runner child closed its output (EOF) before the expected frame.",
+                    details={"died": True},
                 )
-        limit = 4 * 1024 * 1024
-        line = proc.stdout.readline(limit + 1)
-        if len(line) > limit:
+            self._received.extend(chunk)
+            newline = self._received.find(b"\n", previous_size)
+        if newline > _MAX_FRAME_BYTES:
             raise ExecRunnerError("exec runner sent a frame larger than the protocol limit.")
-        if line == "":
-            code = proc.poll()
-            raise ExecRunnerError(
-                "exec runner child closed its output (EOF) "
-                f"before sending the expected frame (exit code {code}).",
-                details={"died": True, "exit_code": code},
-            )
+        deadline.remaining()
+        line = bytes(self._received[:newline])
+        del self._received[: newline + 1]
         try:
-            frame = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise ExecRunnerError(
-                f"exec runner sent a non-JSON line: {exc}.",
-                details={"raw_excerpt": line[:256]},
-            ) from exc
+            frame = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError):
+            raise ExecRunnerError("exec runner sent an invalid JSON frame.") from None
         if not isinstance(frame, dict):
             raise ExecRunnerError(
                 "exec runner sent a JSON value that is not an object.",

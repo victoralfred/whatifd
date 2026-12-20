@@ -36,6 +36,7 @@ from whatifd.adapters.tool_recording import (
     structured_input,
 )
 from whatifd.contract import ToolSpan
+from whatifd.deadlines import remaining_seconds
 from whatifd.serialization.canonical import canonical_json_bytes
 from whatifd.types.sensitive import Sensitive
 from whatifd.types.statistical import ClusterKeySupport
@@ -203,6 +204,7 @@ class LangfuseTraceSource:
         emitted = 0
         page = 1
         while True:
+            remaining_seconds()
             response = client.list(
                 page=page,
                 limit=self.page_limit,
@@ -242,6 +244,7 @@ class LangfuseTraceSource:
         seen_cursors: set[str] = set()
         remaining = self.max_observations
         while True:
+            remaining_seconds()
             limit = min(remaining, self.page_limit)
             try:
                 response = client.get_many(

@@ -71,6 +71,8 @@ from ._fixtures import (
 # tracking the registry's contract IS.
 _DETAILS_FOR_CODE: Mapping[str, Mapping[str, JsonPrimitive]] = {
     "source_snapshot_unavailable": {"reason": "rate_limited", "http_status": 429},
+    "execution_deadline_exceeded": {"timeout_stage": "score", "timeout_seconds": 30.0},
+    "runner_cleanup_failed": {},
     "trace_schema_mismatch": {"missing_field": "user_message"},
     "trace_invalid": {"reason": "empty user_message"},
     "selection_scan_limit_exceeded": {"limit": 10_000},

@@ -34,7 +34,7 @@ the CLI dispatcher in Phase 10.4.
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from whatifd.adapters.protocols import JudgeResult
 from whatifd.adapters.tool_recording import decode_recorded_json
@@ -47,8 +47,7 @@ from whatifd.contract import (
     TraceInput,
     TraceOutput,
 )
-from whatifd.exec_runner import ExecRunnerError
-from whatifd.isolated_runner import IsolatedRunner
+from whatifd.deadlines import Deadline, DeadlineExceededError, call_with_deadline
 from whatifd.replay.kernel import replay_one_trace
 from whatifd.replay.kernel_async import replay_one_trace_async
 from whatifd.replay.result import ReplayFailure, ReplaySuccess
@@ -81,6 +80,8 @@ def build_delta_fn(
     scorer: Scorer,
     change: ChangeConfig,
     replay_timeout_seconds: float,
+    score_timeout_seconds: float = 30.0,
+    run_deadline: Deadline | None = None,
 ) -> Callable[[RawTrace], float]:
     """Build a per-trace `delta_fn` for `run_pipeline`.
 
@@ -97,6 +98,11 @@ def build_delta_fn(
     )
     runner = loaded_runner.callable_
     is_async = loaded_runner.kind == "async"
+
+    def stage_deadline(stage: Literal["replay", "score"], seconds: float) -> Deadline:
+        if run_deadline is not None:
+            return run_deadline.limit(stage, seconds)
+        return Deadline.after(stage, seconds)
 
     def _delta_fn(rt: RawTrace) -> float:
         # Cardinal #5 unwrap at the boundary. The Sensitive[str]
@@ -152,37 +158,24 @@ def build_delta_fn(
                 replay_code=exc.code, message=str(exc), details=exc.details
             ) from exc
 
+        replay_deadline = stage_deadline("replay", replay_timeout_seconds)
         if is_async:
-            # `asyncio.run` creates a fresh event loop and
-            # therefore can't be called from inside a running loop.
-            # The CLI dispatcher is sync; this is fine for v0.1.
-            #
-            # TODO(Phase 11): one event loop per async-runner trace
-            # defeats httpx.AsyncClient connection reuse for users
-            # whose runners construct a client per call. The fix is
-            # a shared loop optionally injected into `build_delta_fn`;
-            # cascade-catalog entry "Phase 11: shared asyncio loop
-            # for async-runner trace stream". v0.1 acceptable
-            # because (a) the workload is I/O-bound by judge latency
-            # not connection setup, and (b) sync runners get reuse
-            # via httpx.Client normally — async-runner users with
-            # connection-reuse needs can use the sync API.
-            #
-            # The Phase 10.2 loader already validated this is an
-            # AsyncRunner (via `inspect.iscoroutinefunction` +
-            # `isinstance` belt-and-suspenders). The cast tells
-            # mypy what we already proved at load time, without
-            # widening LoadedRunner.callable_'s type.
-            replay_result = asyncio.run(
-                replay_one_trace_async(
-                    trace_id=rt.trace_id,
-                    cohort=rt.cohort,
-                    trace_input=trace_input,
-                    config=replay_config,
-                    tool_cache=tool_cache,
-                    runner=cast(AsyncRunner, runner),
-                    timeout_seconds=replay_timeout_seconds,
-                )
+            # The kernel cancels cooperative tasks. The worker also bounds
+            # the CLI's wait if the coroutine blocks or stalls in cleanup.
+            replay_result = call_with_deadline(
+                lambda: asyncio.run(
+                    replay_one_trace_async(
+                        trace_id=rt.trace_id,
+                        cohort=rt.cohort,
+                        trace_input=trace_input,
+                        config=replay_config,
+                        tool_cache=tool_cache,
+                        runner=cast(AsyncRunner, runner),
+                        timeout_seconds=replay_timeout_seconds,
+                        deadline=replay_deadline,
+                    )
+                ),
+                replay_deadline,
             )
         else:
             replay_result = replay_one_trace(
@@ -193,18 +186,11 @@ def build_delta_fn(
                 tool_cache=tool_cache,
                 runner=cast(Runner, runner),
                 timeout_seconds=replay_timeout_seconds,
+                deadline=replay_deadline,
+                stop_on_timeout=True,
             )
 
         if isinstance(replay_result, ReplayFailure):
-            if isinstance(runner, IsolatedRunner):
-                try:
-                    runner.close()
-                except ExecRunnerError:
-                    raise _ReplayStageError(
-                        replay_code="runner_exception",
-                        message="The isolated runner failed to stop.",
-                        details={"exception_type": "ExecRunnerError", "message": "Cleanup failed."},
-                    ) from None
             raise _ReplayStageError(
                 replay_code=replay_result.code,
                 message=f"replay failed [{replay_result.code}]: {replay_result.message}",
@@ -245,7 +231,11 @@ def build_delta_fn(
             replayed_output=replayed_output,
         )
         try:
-            judge = scorer.score(case)
+            judge = call_with_deadline(
+                lambda: scorer.score(case), stage_deadline("score", score_timeout_seconds)
+            )
+        except DeadlineExceededError:
+            raise
         except Exception as exc:
             raise _ScorerUnavailableError(exc) from exc
         if not isinstance(judge, JudgeResult):

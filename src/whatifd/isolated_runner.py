@@ -9,7 +9,8 @@ from threading import Lock
 from uuid import uuid4
 
 from whatifd.contract import ReplayConfig, ReplayOutput, ToolCache, TraceInput
-from whatifd.exec_runner import ExecRunner, ExecRunnerError
+from whatifd.deadlines import Deadline
+from whatifd.exec_runner import ExecRunner, ExecRunnerError, RunnerCleanupError
 
 _IMAGE = re.compile(r"(?:[a-z0-9][a-z0-9./:_-]*@)?sha256:[a-f0-9]{64}", re.ASCII)
 _DOCKER = ("docker", "--host=unix:///var/run/docker.sock")
@@ -28,7 +29,12 @@ class IsolatedRunner:
         self._replay_lock = Lock()
 
     def __call__(
-        self, trace_input: TraceInput, config: ReplayConfig, tool_cache: ToolCache
+        self,
+        trace_input: TraceInput,
+        config: ReplayConfig,
+        tool_cache: ToolCache,
+        *,
+        deadline: Deadline | None = None,
     ) -> ReplayOutput:
         if not self._replay_lock.acquire(blocking=False):
             raise ExecRunnerError("An isolated replay is already active.")
@@ -59,7 +65,7 @@ class IsolatedRunner:
             runner = ExecRunner(argv, env=_CLIENT_ENV)
             with self._state_lock:
                 self._active = (name, runner)
-            return runner(trace_input, config, tool_cache)
+            return runner(trace_input, config, tool_cache, deadline=deadline)
         finally:
             try:
                 self.close()
@@ -87,6 +93,6 @@ class IsolatedRunner:
                     check=False,
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
-                raise ExecRunnerError("The isolated runner cleanup command failed.") from exc
+                raise RunnerCleanupError("The isolated runner cleanup command failed.") from exc
             if result.returncode and b"No such container" not in result.stderr:
-                raise ExecRunnerError("Docker did not confirm removal of the isolated runner.")
+                raise RunnerCleanupError("Docker did not confirm removal of the isolated runner.")

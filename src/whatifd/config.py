@@ -261,6 +261,9 @@ class SelectionConfig(BaseModel):
     failure_cohort: CohortSelectionConfig | None = None
     baseline_cohort: CohortSelectionConfig
     seed: int = 42
+    require_cluster_key: bool = Field(
+        False, description="Require a stable cluster identity on every eligible trace."
+    )
     max_source_traces: int = Field(
         10_000,
         ge=1,

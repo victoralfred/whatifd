@@ -72,7 +72,7 @@ from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import TYPE_CHECKING
 
 from whatifd.replay.result import ReplayFailure, ReplayResult, ReplaySuccess
-from whatifd.replay.tool_cache import CacheMissError
+from whatifd.replay.tool_cache import CacheMissError, StrictToolCache, ToolTranscriptError
 
 if TYPE_CHECKING:
     from whatifd.contract import ReplayConfig, Runner, ToolCache, TraceInput
@@ -141,6 +141,8 @@ def replay_one_trace(
 
     try:
         output = future.result(timeout=timeout_seconds)
+        if isinstance(tool_cache, StrictToolCache):
+            tool_cache.require_complete()
     except FuturesTimeoutError:
         # Timeout: detach the executor (wait=False) so the kernel
         # returns immediately. The orphaned thread keeps running
@@ -169,6 +171,15 @@ def replay_one_trace(
             code="tool_cache_miss",
             message=str(exc),
             details=exc.details_for_failure(),
+        )
+    except ToolTranscriptError as exc:
+        ex.shutdown(wait=True)
+        return ReplayFailure(
+            trace_id=trace_id,
+            cohort=cohort,
+            code=exc.code,
+            message=str(exc),
+            details=exc.details,
         )
     except Exception as exc:
         # Any other exception escaping the runner is classified as

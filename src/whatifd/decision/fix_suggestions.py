@@ -59,6 +59,24 @@ class FixSuggestion:
 
 
 _REGISTRY_BUILDER: dict[str, FixSuggestion] = {
+    "trace_identity_invalid": FixSuggestion(
+        finding_code="trace_identity_invalid",
+        summary="A source record lacks a usable identity.",
+        steps=("Check the provider export for stable trace IDs and valid replay payloads.",),
+        description="Replay requires comparable source trace records.",
+    ),
+    "trace_identity_conflict": FixSuggestion(
+        finding_code="trace_identity_conflict",
+        summary="Duplicate trace records disagree.",
+        steps=("Fix the source snapshot so each trace ID has exactly one canonical payload.",),
+        description="Conflicting source records invalidate trace selection.",
+    ),
+    "cluster_identity_missing": FixSuggestion(
+        finding_code="cluster_identity_missing",
+        summary="Required cluster identities are missing.",
+        steps=("Populate cluster IDs for every eligible trace in the source snapshot.",),
+        description="Unknown group membership could inflate the evidence floor.",
+    ),
     "endpoint_bound_not_met": FixSuggestion(
         finding_code="endpoint_bound_not_met",
         summary="The endpoint bound did not clear the release threshold.",

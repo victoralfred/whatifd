@@ -55,7 +55,7 @@ import asyncio
 from typing import TYPE_CHECKING
 
 from whatifd.replay.result import ReplayFailure, ReplayResult, ReplaySuccess
-from whatifd.replay.tool_cache import CacheMissError
+from whatifd.replay.tool_cache import CacheMissError, StrictToolCache, ToolTranscriptError
 
 if TYPE_CHECKING:
     from whatifd.contract import AsyncRunner, ReplayConfig, ToolCache, TraceInput
@@ -123,6 +123,8 @@ async def replay_one_trace_async(
     runner_coro = runner(trace_input, config, tool_cache)
     try:
         output = await asyncio.wait_for(runner_coro, timeout=timeout_seconds)
+        if isinstance(tool_cache, StrictToolCache):
+            tool_cache.require_complete()
     except TimeoutError:
         # Python 3.11+: asyncio.TimeoutError is an alias for
         # builtins.TimeoutError. `wait_for` cancelled the task
@@ -147,6 +149,14 @@ async def replay_one_trace_async(
             code="tool_cache_miss",
             message=str(exc),
             details=exc.details_for_failure(),
+        )
+    except ToolTranscriptError as exc:
+        return ReplayFailure(
+            trace_id=trace_id,
+            cohort=cohort,
+            code=exc.code,
+            message=str(exc),
+            details=exc.details,
         )
     except Exception as exc:
         # Mirrors the sync kernel's exception_failure builder.

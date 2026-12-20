@@ -105,6 +105,12 @@ class RawTrace(BaseModel):
     original_response: Sensitive[str] = Field(
         ..., description="The original agent response. Wrapped at the adapter boundary."
     )
+    replay_context: Sensitive[str] | None = Field(
+        default=None, description="Recorded structured input as a JSON object."
+    )
+    tool_recording_error: str | None = Field(
+        default=None, description="Why a required tool transcript could not be collected."
+    )
     # `tool_spans` is the typed `whatifd.contract.ToolSpan` (issue #108):
     # tool input/output are `Sensitive[str]` and `attributes` enforce the
     # `PII_ATTRIBUTE_KEYS` contract, matching `ReplayOutput.tool_spans`. A

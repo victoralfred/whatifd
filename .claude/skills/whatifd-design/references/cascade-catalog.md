@@ -22,6 +22,14 @@ Format per entry:
 
 ## Open cascades (must resolve before schema freeze)
 
+### Audit W05/W06 — independent units and ordered replay
+
+**Selection** Treat provider trace IDs as scoped to a single source snapshot. Remove duplicate replay payloads before cohort caps and reject conflicting identities. Where group IDs are present, keep the first eligible trace per cohort and group. The resulting evidence applies to representatives of independent groups. Require full group coverage for mixed snapshots and when explicitly configured.
+
+**Replay** Retain ordered invocations, their provider IDs and explicit output encodings. Each strict broker lookup consumes one invocation. Both replay kernels check for previously rejected lookups and unused required calls before accepting output. A recorded null is a successful broker hit.
+
+**Scope** The runner receives structured recorded input when the provider supplies it. The report discloses recording coverage. Broker checks apply to calls routed through the replay cache. W07 tracks containment of the runner process itself.
+
 ### Audit W03/W04 — endpoint bounds and missing outcomes
 
 **Release evidence** Require exact one-sided binomial bounds for the configured rates and the baseline severe-loss endpoint. Divide the 5% error budget among active endpoints. Use adverse assignments for missing scores and a 10% missingness ceiling. Record thresholds, counts and assumptions in the existing finding and methodology shapes.

@@ -331,12 +331,12 @@ class TestAdapterMetadata:
 
 
 class TestClusterKeySupport:
-    def test_no_cluster_keys_in_v0_2(self) -> None:
+    def test_advertises_session_identity(self) -> None:
         source = DatadogTraceSource(
             spans_provider=lambda: [],
             cohort_classifier=_classify_baseline,
         )
-        assert source.cluster_key_support().available_keys == ()
+        assert source.cluster_key_support().available_keys == ("session_id",)
 
 
 class TestRealExportApiShape:

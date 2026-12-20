@@ -37,6 +37,7 @@ import subprocess
 from typing import TYPE_CHECKING, Any
 
 from whatifd.contract import ReplayConfig, ReplayOutput, ToolCache, TraceInput
+from whatifd.replay.tool_cache import CacheMissError, StrictToolCache
 from whatifd.serialization import canonical_json_bytes
 
 if TYPE_CHECKING:
@@ -200,6 +201,12 @@ class ExecRunner:
                 "trace_input": {
                     "user_message": trace_input.user_message,
                     "metadata": dict(trace_input.metadata),
+                    **(
+                        {"trace_id": trace_input.trace_id}
+                        if trace_input.trace_id is not None
+                        else {}
+                    ),
+                    **({"context": trace_input.context} if trace_input.context is not None else {}),
                 },
                 "replay_config": {
                     "system_prompt": config.system_prompt,
@@ -215,7 +222,11 @@ class ExecRunner:
             frame = self._recv(None)
             ftype = frame.get("type")
             if ftype == "tool_lookup":
-                self._answer_tool_lookup(frame, request_id, tool_cache)
+                try:
+                    self._answer_tool_lookup(frame, request_id, tool_cache)
+                except CacheMissError:
+                    self.close()
+                    raise
                 continue
             if ftype == "replay_response":
                 return self._build_output(frame)
@@ -251,9 +262,9 @@ class ExecRunner:
             "type": "tool_result",
             "request_id": request_id,
             "lookup_id": lookup_id,
-            "hit": cached is not None,
+            "hit": cached is not None or isinstance(tool_cache, StrictToolCache),
         }
-        if cached is not None:
+        if reply["hit"]:
             # Cached outputs are JSON values already (the cache is loaded
             # from serialized tool spans). Strings go on `output`; other
             # JSON values go on `output_json` per the spec.

@@ -44,6 +44,8 @@ The original input recovered from the production trace.
 | Field | Type | Notes |
 |---|---|---|
 | `user_message` | `str` | Plain text. Whatif unwraps `Sensitive[str]` from the adapter side before handing it to your runner. |
+| `trace_id` | `str \| None` | Stable trace identity from the provider. |
+| `context` | `dict \| None` | When available, `recorded_input` contains the captured structured input. The runner decides which parts of it to use. |
 | `metadata` | `dict[str, Any]` | Free-form trace metadata pulled from the source tracer. `extra="allow"` — extra fields preserved. |
 
 ### `ReplayConfig`
@@ -60,17 +62,22 @@ The proposed change to apply during replay. Only set fields differ from the orig
 
 ### `ToolCache`
 
-Cached tool outputs from the original trace. **Look up cached outputs before calling tools live**; this is what prevents replay from re-firing side effects.
+During replay, use the cache as the tool implementation. Each lookup consumes the next recorded invocation with the same tool name and JSON arguments.
 
 ```python
 cached = tool_cache.lookup("search_docs", {"q": query})
 ```
 
-v0.1 enforces a strict `use-original` policy:
-- **Cache hit** → use the cached value.
-- **Cache miss** → raise a `CacheMissError` (your tool layer's responsibility); the replay kernel converts it to a typed `ReplayFailure`. Surfaces in the report's "Replay validity" section. (Cardinal #1: failures are data, not crashes.)
+Two calls with identical arguments consume two responses in recorded order. A mismatch or extra lookup fails the trace, even if the runner catches the exception. Missing provider arguments or results and unconsumed required calls also fail replay. The built-in cache broker only serves recorded results. The runner process retains its normal permissions.
 
-v0.3 adds an opt-in `live` policy with per-tool allowlists (e.g., for time-sensitive APIs).
+| Source | Replay fixture |
+|---|---|
+| Phoenix | OpenInference tool spans with JSON object arguments and text or declared JSON results. Recorded start times order the calls when present. Otherwise the span provider supplies the order. |
+| Datadog | Exported tool spans with JSON object arguments. The export can supply text or normalized structured results. Start timestamps order the calls when present. Otherwise the normalized span provider supplies the order. |
+| Langfuse | Typed tool observations when supplied with the trace or loaded from its observation references. Tool observation detail fetches use the source API. Multiple observations require distinct recorded start times. |
+| Text-only trace | Replay receives the captured message. Structured conversation and tool state require corresponding fields in the source recording. |
+
+Structured output retains its JSON shape, including a recorded null. Reports disclose how many selected traces contain a tool transcript or structured input.
 
 ## Output
 

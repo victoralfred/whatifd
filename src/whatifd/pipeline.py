@@ -57,7 +57,7 @@ from whatifd.replay.closure_errors import (
 )
 from whatifd.report.models_v01 import ReportV01
 from whatifd.report.projection import project_to_report_v01
-from whatifd.selection import SelectionScanLimitError, select_traces
+from whatifd.selection import SelectionError, select_traces
 from whatifd.statistical import (
     BOOTSTRAP_CI_LEVEL,
     BOOTSTRAP_RESAMPLES,
@@ -120,33 +120,25 @@ def run_pipeline(
     the CLI always passes the configured selection.
     """
     runtime = replace(runtime, trust_floor=floor, decision_policy=policy)
-    selection_findings: list[DecisionFinding] = []
-    if selection is None:
-        raw_traces = list(trace_source.iter_traces())
-    else:
+    if selection is not None:
         runtime = replace(runtime, selection_seed=selection.seed)
-        try:
-            raw_traces, selection_findings = select_traces(trace_source.iter_traces(), selection)
-        except SelectionScanLimitError as exc:
-            failure = make_failure_record(
-                "selection_scan_limit_exceeded",
-                id="selection-scan-limit",
-                message=str(exc),
-                details={"limit": exc.limit},
-            )
-            finding = make_decision_finding(
-                failure.code,
-                message=f"{exc} Selection stopped before replay.",
-                details=failure.details,
-                derived_from_failures=[failure.id],
-            )
-            return project_to_report_v01(
-                Inconclusive(cohort_results=[], findings=[finding], blocking_findings=[finding]),
-                failures=[failure],
-                cache_summary=cache_summary,
-                methodology=methodology,
-                runtime=runtime,
-            )
+    try:
+        raw_traces, selection_findings = select_traces(trace_source.iter_traces(), selection)
+    except SelectionError as exc:
+        failure = make_failure_record(exc.code, id=exc.code, message=str(exc), details=exc.details)
+        finding = make_decision_finding(
+            failure.code,
+            message=f"{exc} Selection stopped before replay.",
+            details=failure.details,
+            derived_from_failures=[failure.id],
+        )
+        return project_to_report_v01(
+            Inconclusive(cohort_results=[], findings=[finding], blocking_findings=[finding]),
+            failures=[failure],
+            cache_summary=cache_summary,
+            methodology=methodology,
+            runtime=runtime,
+        )
 
     buckets, delta_failures, accounting = _bucket_by_cohort(
         raw_traces, delta_fn=delta_fn, scorer_id=methodology.judge.scorer
@@ -170,15 +162,46 @@ def run_pipeline(
             if bucket.name == "baseline"
         },
     )
-    verdict = replace(verdict, findings=[*verdict.findings, *selection_findings, *accounting])
+    recorded_tools = sum(
+        any(span.kind.lower() == "tool" for span in trace.tool_spans) for trace in raw_traces
+    )
+    recorded_context = sum(trace.replay_context is not None for trace in raw_traces)
+    fidelity = make_decision_finding(
+        "replay_recording_coverage",
+        message=(
+            f"{recorded_tools}/{len(raw_traces)} selected traces include recorded tool calls. "
+            f"{recorded_context}/{len(raw_traces)} include structured input."
+        ),
+        details={
+            "selected": len(raw_traces),
+            "recorded_tool_traces": recorded_tools,
+            "structured_input_traces": recorded_context,
+        },
+    )
+    verdict = replace(
+        verdict, findings=[*verdict.findings, *selection_findings, *accounting, fidelity]
+    )
     endpoints = active_endpoints(policy, runtime.experiment_shape)
     endpoint_names = [
         f"{endpoint.cohort}.{endpoint.metric}.{endpoint.direction}" for endpoint in endpoints
     ]
     if any(endpoint.cohort == "baseline" for endpoint in endpoints):
         endpoint_names.append("baseline.severe_regression")
+    clustered = any(trace.cluster_key for trace in raw_traces)
+    bootstrap = replace(
+        methodology.bootstrap,
+        cluster_key="source_cluster_key" if clustered else None,
+        assumptions=(
+            (
+                "First eligible trace per cohort and cluster. Inference assumes independent clusters.",
+            )
+            if clustered
+            else ("No cluster keys supplied. Inference assumes independent trace IDs.",)
+        ),
+    )
     methodology = replace(
         methodology,
+        bootstrap=bootstrap,
         primary_endpoints=tuple(endpoint_names),
         cohorts=tuple(dict.fromkeys(endpoint.cohort for endpoint in endpoints)),
         multiplicity=MultiplicityDisclosure(

@@ -535,7 +535,7 @@ class TestSdkVersionResolution:
 
 
 class TestClusterKeySupport:
-    def test_no_cluster_keys_in_v0_2(self) -> None:
+    def test_advertises_session_identity(self) -> None:
         # Cardinal #10: empty `available_keys` until v0.3 adds
         # explicit per-attribute opt-in. Mining `user.id` /
         # `session.id` from spans without operator declaration
@@ -544,4 +544,4 @@ class TestClusterKeySupport:
             spans_provider=lambda: [],
             cohort_classifier=_classify_baseline,
         )
-        assert source.cluster_key_support().available_keys == ()
+        assert source.cluster_key_support().available_keys == ("session_id",)

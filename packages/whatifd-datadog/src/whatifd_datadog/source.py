@@ -32,6 +32,15 @@ from whatifd.adapters.protocols import (
     AdapterMetadata,
     RawTrace,
 )
+from whatifd.adapters.tool_recording import (
+    CAPTURED_IO,
+    MISSING,
+    captured_io,
+    ordered_spans,
+    read_captured_io,
+    recorded_tool_span,
+    structured_input,
+)
 from whatifd.contract import ToolSpan
 from whatifd.serialization.canonical import canonical_json_bytes
 from whatifd.types.sensitive import Sensitive
@@ -53,7 +62,7 @@ _ATTR_INPUT = "input"
 _ATTR_OUTPUT = "output"
 # Content slots are excluded from the metadata projection so user content
 # never double-exposes through `RawTrace.metadata` (cardinal #5).
-_CONTENT_ATTRS = frozenset({_ATTR_INPUT, _ATTR_OUTPUT})
+_CONTENT_ATTRS = frozenset({_ATTR_INPUT, _ATTR_OUTPUT, CAPTURED_IO})
 
 # Root-span kind fallback. Datadog LLM-Obs span kinds are lowercase
 # (`agent`, `workflow`, `llm`, `tool`, `task`, `embedding`, `retrieval`).
@@ -128,6 +137,7 @@ def _wrap_user_content_in_span(span: dict[str, object]) -> dict[str, object]:
     if _ATTR_INPUT not in span and _ATTR_OUTPUT not in span:
         return span
     wrapped: dict[str, object] = dict(span)
+    wrapped[CAPTURED_IO] = captured_io(span, _ATTR_INPUT, _ATTR_OUTPUT)
     if _ATTR_INPUT in wrapped:
         wrapped[_ATTR_INPUT] = Sensitive(
             _io_to_str(wrapped[_ATTR_INPUT]), classification="user_content"
@@ -162,6 +172,21 @@ def _project_tool_span(span: dict[str, object]) -> ToolSpan:
     # than leaking `object` into ToolSpan's typed field (no blind cast).
     raw_input = span.get(_ATTR_INPUT)
     raw_output = span.get(_ATTR_OUTPUT)
+    if kind == "tool":
+        arguments, result = read_captured_io(span)
+        return recorded_tool_span(
+            name=span.get(_ATTR_NAME),
+            invocation_id=span.get("tool_id") or span.get("span_id"),
+            arguments=arguments.get("value", MISSING)
+            if isinstance(arguments, dict) and ("value" in arguments or "messages" in arguments)
+            else arguments,
+            result=result.get("value", MISSING)
+            if isinstance(result, dict) and ("value" in result or "messages" in result)
+            else result,
+            result_is_json=span.get("output_mime_type") == "application/json",
+            input_text=raw_input if isinstance(raw_input, Sensitive) else None,
+            attributes=wrap_pii_attributes(attributes),
+        )
     return ToolSpan(
         name=str(name),
         kind=str(kind),
@@ -246,7 +271,7 @@ class DatadogTraceSource:
         # commitment (cardinal #10). v0.3+ may add explicit per-attribute
         # opt-in; for now the source declares no clusters and the
         # methodology disclosure reflects that honestly.
-        return ClusterKeySupport(available_keys=())
+        return ClusterKeySupport(available_keys=("session_id",))
 
     def _project(self, trace_id: str, spans: list[dict[str, object]]) -> RawTrace:
         # Defensive: an empty `spans` list is structurally impossible under
@@ -283,7 +308,12 @@ class DatadogTraceSource:
         # Project non-root spans into `RawTrace.tool_spans`. Identity
         # comparison (`s is not root`) is correct because `root` was picked
         # from `spans`.
-        tool_spans = [_project_tool_span(s) for s in spans if s is not root]
+        tool_spans = [
+            _project_tool_span(s)
+            for s in ordered_spans([span for span in spans if span is not root], _span_start)
+        ]
+        captured_input, _ = read_captured_io(root)
+        session_id = root.get("session_id")
 
         return RawTrace(
             trace_id=trace_id,
@@ -291,6 +321,8 @@ class DatadogTraceSource:
             user_message=user_message,
             original_response=original_response,
             tool_spans=tool_spans,
+            cluster_key=session_id if isinstance(session_id, str) else None,
+            replay_context=structured_input(captured_input),
             # Wrap PII-bearing attributes at the boundary (cardinal #5,
             # issue #87). `wrap_pii_attributes` wraps registered keys as
             # Sensitive[str] and passes everything else through.
@@ -298,6 +330,11 @@ class DatadogTraceSource:
                 {k: v for k, v in root.items() if k not in _CONTENT_ATTRS}
             ),
         )
+
+
+def _span_start(span: dict[str, object]) -> int | None:
+    value = span.get("start_ns")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _resolve_sdk_version() -> str | None:

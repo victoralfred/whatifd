@@ -20,6 +20,15 @@ from whatifd.adapters.protocols import (
     AdapterMetadata,
     RawTrace,
 )
+from whatifd.adapters.tool_recording import (
+    CAPTURED_IO,
+    captured_io,
+    datetime_order,
+    ordered_spans,
+    read_captured_io,
+    recorded_tool_span,
+    structured_input,
+)
 from whatifd.contract import ToolSpan
 from whatifd.serialization.canonical import canonical_json_bytes
 from whatifd.types.sensitive import Sensitive
@@ -96,9 +105,18 @@ def _wrap_user_content_in_span(span: dict[str, object]) -> dict[str, object]:
 
     Original spans are NOT mutated — the caller may reuse them.
     """
-    if _ATTR_INPUT not in span and _ATTR_OUTPUT not in span:
+    if (
+        _ATTR_INPUT not in span
+        and _ATTR_OUTPUT not in span
+        and "tool_call.function.arguments" not in span
+    ):
         return span
     wrapped: dict[str, object] = dict(span)
+    if _ATTR_INPUT not in span and "tool_call.function.arguments" in span:
+        wrapped[CAPTURED_IO] = captured_io(span, "tool_call.function.arguments", _ATTR_OUTPUT)
+    else:
+        wrapped[CAPTURED_IO] = captured_io(span, _ATTR_INPUT, _ATTR_OUTPUT)
+    wrapped.pop("tool_call.function.arguments", None)
     if _ATTR_INPUT in wrapped:
         wrapped[_ATTR_INPUT] = Sensitive(
             _stringify(wrapped[_ATTR_INPUT]),
@@ -144,13 +162,27 @@ def _project_tool_span(span: dict[str, object]) -> ToolSpan:
     # `attributes` is the structural span state minus the content slots
     # (which become the typed input/output). `wrap_pii_attributes` wraps any
     # registered-PII key so the ToolSpan attribute validator is satisfied.
-    attributes = {k: v for k, v in span.items() if k not in (_ATTR_INPUT, _ATTR_OUTPUT)}
+    attributes = {
+        k: v for k, v in span.items() if k not in (_ATTR_INPUT, _ATTR_OUTPUT, CAPTURED_IO)
+    }
     # input/output are already Sensitive[str] (or None) from
     # _wrap_user_content_in_span. The span dict is `dict[str, object]`, so
     # narrow back to `Sensitive[str] | None` with an isinstance check rather
     # than leaking `object` into ToolSpan's typed field (no blind cast).
     raw_input = span.get(_ATTR_INPUT)
     raw_output = span.get(_ATTR_OUTPUT)
+    if str(kind).lower() == "tool":
+        arguments, result = read_captured_io(span)
+        return recorded_tool_span(
+            name=span.get(_ATTR_TOOL_NAME) or span.get("tool_call.function.name"),
+            invocation_id=span.get("tool_call.id") or span.get("context.span_id"),
+            arguments=arguments,
+            result=result,
+            result_is_json=span.get("output.mime_type") == "application/json",
+            input_text=raw_input if isinstance(raw_input, Sensitive) else None,
+            attributes=wrap_pii_attributes(attributes),
+            kind=str(kind),
+        )
     return ToolSpan(
         name=str(name),
         kind=str(kind),
@@ -248,15 +280,7 @@ class PhoenixTraceSource:
         )
 
     def cluster_key_support(self) -> ClusterKeySupport:
-        # v0.2: empty. OpenInference spans carry `user.id` and
-        # `session.id` attributes when set, but using either as a
-        # cluster key would be an unannounced inferential commitment
-        # (cardinal #10 forbids fabricating cluster keys for
-        # confirmatory verdicts). v0.3+ surfaces explicit per-attribute
-        # opt-in via `PhoenixTraceSource(cluster_attributes=("user.id",))`
-        # or similar; for now the source declares no clusters and the
-        # methodology disclosure reflects that honestly.
-        return ClusterKeySupport(available_keys=())
+        return ClusterKeySupport(available_keys=("session_id",))
 
     def _project(self, trace_id: str, spans: list[dict[str, object]]) -> RawTrace:
         # Defensive: an empty `spans` list is structurally impossible
@@ -310,7 +334,15 @@ class PhoenixTraceSource:
         # comparison (`s is not root`) is correct because `root` was
         # picked from `spans`; the same list object never has two
         # references to the same span dict.
-        tool_spans = [_project_tool_span(s) for s in spans if s is not root]
+        tool_spans = [
+            _project_tool_span(s)
+            for s in ordered_spans(
+                [span for span in spans if span is not root],
+                lambda span: datetime_order(span.get("start_time")),
+            )
+        ]
+        captured_input, _ = read_captured_io(root)
+        session_id = root.get("session.id")
 
         return RawTrace(
             trace_id=trace_id,
@@ -318,6 +350,11 @@ class PhoenixTraceSource:
             user_message=user_message,
             original_response=original_response,
             tool_spans=tool_spans,
+            cluster_key=session_id if isinstance(session_id, str) else None,
+            replay_context=structured_input(
+                captured_input,
+                encoded_json=root.get("input.mime_type") == "application/json",
+            ),
             # Wrap PII-bearing OpenInference attributes at the
             # boundary (cardinal #5, issue #87). Phoenix span
             # attributes routinely surface `user.id` / `user.email` /
@@ -325,7 +362,7 @@ class PhoenixTraceSource:
             # keys as `Sensitive[str]` and passes everything else
             # through unchanged.
             metadata=wrap_pii_attributes(
-                {k: v for k, v in root.items() if k not in (_ATTR_INPUT, _ATTR_OUTPUT)}
+                {k: v for k, v in root.items() if k not in (_ATTR_INPUT, _ATTR_OUTPUT, CAPTURED_IO)}
             ),
         )
 

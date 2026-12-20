@@ -11,11 +11,23 @@ from whatifd.config import SelectionConfig
 from whatifd.decision.finding_codes import make_decision_finding
 from whatifd.serialization.canonical import canonical_json_bytes
 from whatifd.types.finding import DecisionFinding
+from whatifd.types.primitives import JsonPrimitive
 
 
-class SelectionScanLimitError(Exception):
+class SelectionError(Exception):
+    def __init__(self, code: str, message: str, details: dict[str, JsonPrimitive]) -> None:
+        super().__init__(message)
+        self.code = code
+        self.details = details
+
+
+class SelectionScanLimitError(SelectionError):
     def __init__(self, limit: int) -> None:
-        super().__init__(f"Source emitted more than selection.max_source_traces ({limit}).")
+        super().__init__(
+            "selection_scan_limit_exceeded",
+            f"Source emitted more than selection.max_source_traces ({limit}).",
+            {"limit": limit},
+        )
         self.limit = limit
 
 
@@ -29,8 +41,44 @@ def _matches_filter(trace: RawTrace, tag_filter: str | None) -> bool:
     )
 
 
+def _trace_signature(trace: RawTrace) -> bytes:
+    reason = "selection: compare duplicate trace payloads within this snapshot"
+    tags = trace.metadata.get("tags")
+    return hashlib.sha256(
+        canonical_json_bytes(
+            [
+                trace.cohort,
+                trace.cluster_key,
+                trace.skip_reason,
+                trace.tool_recording_error,
+                trace.replay_context.unwrap(reason=reason)
+                if trace.replay_context is not None
+                else None,
+                sorted({tag for tag in tags if isinstance(tag, str)})
+                if isinstance(tags, (tuple, list))
+                else [],
+                trace.user_message.unwrap(reason=reason),
+                trace.original_response.unwrap(reason=reason),
+                [
+                    [
+                        span.name,
+                        span.kind,
+                        span.tool_call_id,
+                        span.args,
+                        span.recording_error,
+                        span.output_format,
+                        span.input.unwrap(reason=reason) if span.input is not None else None,
+                        span.output.unwrap(reason=reason) if span.output is not None else None,
+                    ]
+                    for span in trace.tool_spans
+                ],
+            ]
+        )
+    ).digest()
+
+
 def select_traces(
-    traces: Iterator[RawTrace], config: SelectionConfig
+    traces: Iterator[RawTrace], config: SelectionConfig | None
 ) -> tuple[list[RawTrace], list[DecisionFinding]]:
     """Keep the first matching failures and a seeded sample of matching baselines.
 
@@ -39,39 +87,116 @@ def select_traces(
     one. Both cohorts retain source order for replay, and only selected payloads
     are retained by this stage.
     """
-    configs = {"baseline": config.baseline_cohort}
-    if config.failure_cohort is not None:
+    configs = {"baseline": config.baseline_cohort} if config is not None else {}
+    if config is not None and config.failure_cohort is not None:
         configs["failure"] = config.failure_cohort
     samples: dict[str, list[tuple[int, RawTrace]]] = {name: [] for name in configs}
     matches = dict.fromkeys(configs, 0)
-    rng = random.Random(config.seed)
+    units = dict.fromkeys(configs, 0)
+    rng = random.Random(config.seed if config is not None else 42)
     scanned = 0
+    duplicate_rows = 0
+    clustered_rows = 0
+    unclustered_rows = 0
+    seen: dict[str, bytes] = {}
+    conflicts: set[str] = set()
+    groups: set[tuple[str, str]] = set()
 
     try:
         for index, trace in enumerate(traces):
-            if index == config.max_source_traces:
+            if config is not None and index == config.max_source_traces:
                 raise SelectionScanLimitError(config.max_source_traces)
             scanned += 1
+            try:
+                signature = _trace_signature(trace)
+            except (TypeError, ValueError, RecursionError):
+                raise SelectionError(
+                    "trace_identity_invalid",
+                    "A trace has replay input that cannot be compared safely for deduplication.",
+                    {"row": scanned},
+                ) from None
+            if not trace.trace_id.strip():
+                raise SelectionError(
+                    "trace_identity_invalid",
+                    "A source row has no stable trace ID.",
+                    {"row": scanned},
+                )
+            previous = seen.get(trace.trace_id)
+            if previous is not None:
+                duplicate_rows += 1
+                if previous != signature:
+                    conflicts.add(trace.trace_id)
+                continue
+            seen[trace.trace_id] = signature
             cohort = trace.cohort
             spec = configs.get(cohort)
-            if spec is None or not _matches_filter(trace, spec.filter):
+            if config is not None and (spec is None or not _matches_filter(trace, spec.filter)):
                 continue
-            matches[cohort] += 1
-            sample = samples[cohort]
-            if len(sample) < spec.limit:
+            matches[cohort] = matches.get(cohort, 0) + 1
+            if group := (trace.cluster_key or "").strip():
+                clustered_rows += 1
+                key = (cohort, group)
+                if key in groups:
+                    continue
+                groups.add(key)
+            else:
+                unclustered_rows += 1
+            units[cohort] = units.get(cohort, 0) + 1
+            sample = samples.setdefault(cohort, [])
+            if spec is None or len(sample) < spec.limit:
                 sample.append((index, trace))
             elif cohort == "baseline":
-                slot = rng.randrange(matches[cohort])
+                slot = rng.randrange(units[cohort])
                 if slot < spec.limit:
                     sample[slot] = (index, trace)
     finally:
         if isinstance(traces, Generator):
             traces.close()
 
-    findings: list[DecisionFinding] = []
+    if conflicts:
+        raise SelectionError(
+            "trace_identity_conflict",
+            f"{len(conflicts)} source trace IDs carry conflicting replay payloads.",
+            {"conflicting_ids": len(conflicts), "duplicate_rows": duplicate_rows},
+        )
+    if unclustered_rows and (clustered_rows or (config is not None and config.require_cluster_key)):
+        raise SelectionError(
+            "cluster_identity_missing",
+            f"{unclustered_rows} eligible traces have no cluster identity.",
+            {"missing": unclustered_rows, "with_cluster": clustered_rows},
+        )
+    findings = [
+        make_decision_finding(
+            "source_identity_accounting",
+            message=(
+                f"Scanned {scanned} rows, dropped {duplicate_rows} duplicate rows, and retained "
+                f"{sum(units.values())} eligible evidence units before cohort limits."
+            ),
+            details={
+                "scanned": scanned,
+                "duplicates": duplicate_rows,
+                "conflicting_ids": 0,
+                "eligible_units": sum(units.values()),
+                "clustered": bool(clustered_rows),
+            },
+        )
+    ]
     for cohort, sample in samples.items():
+        if config is None:
+            findings.append(
+                make_decision_finding(
+                    "cohort_identity_accounting",
+                    message=f"{cohort} retained {len(sample)} evidence units from {matches[cohort]} eligible traces.",
+                    details={
+                        "cohort": cohort,
+                        "eligible_traces": matches[cohort],
+                        "effective_units": len(sample),
+                    },
+                )
+            )
+            continue
         sample.sort(key=lambda item: item[0])
-        method = "seeded reservoir" if cohort == "baseline" else "source order"
+        method = "seeded unit reservoir" if cohort == "baseline" else "source order"
         limit = configs[cohort].limit
         selected_ids = [trace.trace_id for _, trace in sample]
         findings.append(
@@ -85,6 +210,8 @@ def select_traces(
                     "cohort": cohort,
                     "selected": len(sample),
                     "matched": matches[cohort],
+                    "eligible_units": units[cohort],
+                    "effective_units": len(sample),
                     "limit": limit,
                     "method": method,
                     "source_traces_scanned": scanned,

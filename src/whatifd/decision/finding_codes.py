@@ -74,6 +74,27 @@ class FindingCodeSpec:
 
 
 _REGISTRY_BUILDER: dict[str, FindingCodeSpec] = {
+    "replay_recording_coverage": FindingCodeSpec(
+        severity="info",
+        message_template="{recorded_tool_traces} traces have recorded tool calls",
+        required_details=("recorded_tool_traces",),
+        derived_from_failures_expectation="never",
+        description="Presence of recorded tool calls and input context on selected traces.",
+    ),
+    "source_identity_accounting": FindingCodeSpec(
+        severity="info",
+        message_template="Retained {eligible_units} eligible units",
+        required_details=("eligible_units",),
+        derived_from_failures_expectation="never",
+        description="Snapshot duplicate and effective unit counts.",
+    ),
+    "cohort_identity_accounting": FindingCodeSpec(
+        severity="info",
+        message_template="{cohort} retained {effective_units} units",
+        required_details=("cohort", "effective_units"),
+        derived_from_failures_expectation="never",
+        description="Effective observations in a programmatic cohort.",
+    ),
     # ----- info severity (no verdict impact) ------------------------------
     "endpoint_rate_bound": FindingCodeSpec(
         severity="info",
@@ -182,6 +203,27 @@ _REGISTRY_BUILDER: dict[str, FindingCodeSpec] = {
         ),
     ),
     # ----- blocks_all severity (Inconclusive) -----------------------------
+    "trace_identity_invalid": FindingCodeSpec(
+        severity="blocks_all",
+        message_template="Invalid identity for source row {row}",
+        required_details=("row",),
+        derived_from_failures_expectation="always",
+        description="Selection stopped at an invalid trace identity.",
+    ),
+    "trace_identity_conflict": FindingCodeSpec(
+        severity="blocks_all",
+        message_template="{conflicting_ids} conflicting source IDs",
+        required_details=("conflicting_ids",),
+        derived_from_failures_expectation="always",
+        description="Selection stopped because duplicate identity is ambiguous.",
+    ),
+    "cluster_identity_missing": FindingCodeSpec(
+        severity="blocks_all",
+        message_template="Cluster identity missing on {missing} eligible traces",
+        required_details=("missing",),
+        derived_from_failures_expectation="always",
+        description="The cohort cannot be analyzed under the declared grouping.",
+    ),
     "endpoint_bound_not_met": FindingCodeSpec(
         severity="blocks_all",
         message_template="{cohort} {endpoint} bound {bound} did not meet {threshold}",

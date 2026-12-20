@@ -22,6 +22,14 @@ from whatifd.adapters.protocols import (
     AdapterMetadata,
     RawTrace,
 )
+from whatifd.adapters.tool_recording import (
+    MISSING,
+    datetime_order,
+    ordered_spans,
+    recorded_tool_span,
+    structured_input,
+)
+from whatifd.contract import ToolSpan
 from whatifd.serialization.canonical import canonical_json_bytes
 from whatifd.types.sensitive import Sensitive
 from whatifd.types.statistical import ClusterKeySupport
@@ -165,15 +173,46 @@ class LangfuseTraceSource:
         )
 
     def cluster_key_support(self) -> ClusterKeySupport:
-        # v0.1: empty. Langfuse traces carry `user_id` and
-        # `session_id`, but using either as a cluster key would be
-        # an unannounced inferential commitment (cardinal #10
-        # forbids fabricating cluster keys for confirmatory
-        # verdicts). v0.2+ surfaces explicit per-field opt-in via
-        # `LangfuseTraceSource(cluster_keys=("session_id",))` or
-        # similar; for now the source declares no clusters and the
-        # methodology disclosure reflects that honestly.
-        return ClusterKeySupport(available_keys=())
+        return ClusterKeySupport(available_keys=("session_id",))
+
+    def _tool_spans(self, trace: _TraceLike) -> tuple[list[ToolSpan], str | None]:
+        observations = getattr(trace, "observations", None)
+        if observations is None or observations == []:
+            return [], None
+        if not isinstance(observations, list):
+            return [], "invalid_observation_list"
+        references = {item for item in observations if isinstance(item, str)}
+        if references:
+            fetch = getattr(self.api.trace, "get", None)
+            if not callable(fetch):
+                return [], "observation_detail_unavailable"
+            try:
+                details = fetch(trace_id=trace.id)
+            except Exception:
+                return [], "observation_fetch_failed"
+            observations = getattr(details, "observations", None)
+            if not isinstance(observations, list) or not references.issubset(
+                item_id
+                for item in observations
+                if isinstance(item_id := getattr(item, "id", None), str)
+            ):
+                return [], "observations_incomplete"
+        tools = [item for item in observations if str(getattr(item, "type", "")).upper() == "TOOL"]
+        if len(tools) > 1:
+            times = [datetime_order(getattr(item, "start_time", None)) for item in tools]
+            if None in times or len(set(times)) != len(times):
+                return [], "observation_order_unavailable"
+        return [
+            recorded_tool_span(
+                name=getattr(item, "name", None),
+                invocation_id=getattr(item, "id", None),
+                arguments=getattr(item, "input", MISSING),
+                result=getattr(item, "output", MISSING),
+            )
+            for item in ordered_spans(
+                tools, lambda item: datetime_order(getattr(item, "start_time", None))
+            )
+        ], None
 
     def _project(self, trace: _TraceLike) -> RawTrace:
         # Sensitive-wrap boundary (cardinal #5): `input` and `output`
@@ -197,11 +236,17 @@ class LangfuseTraceSource:
         tags = getattr(trace, "tags", None)
         if isinstance(tags, (list, tuple)):
             metadata["tags"] = [tag for tag in tags if isinstance(tag, str)]
+        tool_spans, recording_error = self._tool_spans(trace)
+        session_id = getattr(trace, "session_id", None)
         return RawTrace(
             trace_id=trace.id,
             cohort=self.cohort_classifier(trace),
             user_message=Sensitive(_stringify(trace.input), classification="user_content"),
             original_response=Sensitive(_stringify(trace.output), classification="user_content"),
+            cluster_key=session_id if isinstance(session_id, str) else None,
+            tool_spans=tool_spans,
+            tool_recording_error=recording_error,
+            replay_context=structured_input(trace.input),
             # Wrap PII-bearing attributes at the boundary (cardinal #5,
             # issue #87). Langfuse trace.metadata routinely surfaces
             # `user_id` / `userId` / `session_id` / `sessionId`;

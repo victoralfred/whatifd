@@ -113,6 +113,7 @@ trace, hands it to the runner, discards it after replay.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from threading import Lock
 from typing import Any
 
 from pydantic import PrivateAttr
@@ -131,6 +132,7 @@ from pydantic import PrivateAttr
 # TYPE_CHECKING; ToolCache._key function-level lazy import; this
 # module-level prime). Cleanup will retire all three.
 import whatifd.cache  # noqa: F401
+from whatifd.adapters.tool_recording import decode_recorded_json
 from whatifd.contract import ToolCache, ToolSpan
 from whatifd.types.primitives import JsonPrimitive
 
@@ -173,10 +175,12 @@ class CacheMissError(Exception):
         trace_id: str,
         tool_name: str,
         arg_count: int,
+        position: int | None = None,
     ) -> None:
         self.trace_id = trace_id
         self.tool_name = tool_name
         self.arg_count = arg_count
+        self.position = position
         super().__init__(
             f"tool cache miss on trace {trace_id!r}: tool {tool_name!r} called "
             f"with {arg_count} args has no matching entry. v0.1 policy "
@@ -194,7 +198,19 @@ class CacheMissError(Exception):
         tool_name); operators debugging a miss can re-run with the
         trace at hand for full context.
         """
-        return {"tool_name": self.tool_name}
+        details: dict[str, JsonPrimitive] = {"tool_name": self.tool_name}
+        if self.position is not None:
+            details["position"] = self.position
+        return details
+
+
+class ToolTranscriptError(Exception):
+    """A recorded tool transcript is incomplete or was only partially consumed."""
+
+    def __init__(self, code: str, message: str, **details: JsonPrimitive) -> None:
+        super().__init__(message)
+        self.code = code
+        self.details = details
 
 
 class StrictToolCache(ToolCache):
@@ -222,8 +238,18 @@ class StrictToolCache(ToolCache):
     """
 
     _trace_id: str = PrivateAttr(default=_UNSET_TRACE_ID)
+    _calls: tuple[tuple[str, Any], ...] | None = PrivateAttr(default=None)
+    _position: int = PrivateAttr(default=0)
+    _rejected_lookup: CacheMissError | None = PrivateAttr(default=None)
+    _lock: Any = PrivateAttr(default_factory=Lock)
 
-    def __init__(self, *, trace_id: str = _UNSET_TRACE_ID, **data: Any) -> None:
+    def __init__(
+        self,
+        *,
+        trace_id: str = _UNSET_TRACE_ID,
+        calls: tuple[tuple[str, Any], ...] | None = None,
+        **data: Any,
+    ) -> None:
         """Atomic construction: validates the model fields via the
         parent's `__init__`, then sets `_trace_id` in the same call.
         No post-construction mutation; the instance is fully
@@ -243,6 +269,7 @@ class StrictToolCache(ToolCache):
         # protections; the plain assignment is intentionally going
         # through Pydantic's hook so a future tightening surfaces here.
         self._trace_id = trace_id
+        self._calls = calls
 
     def lookup(self, tool_name: str, args: dict[str, Any]) -> Any:
         """Strict lookup: returns the cached value or raises
@@ -253,8 +280,27 @@ class StrictToolCache(ToolCache):
         # Reuse the parent's keying so `_key` stays the single source
         # of truth for canonicalization (cardinal #6 — one boundary,
         # not two).
-        key = self._key(tool_name, args)
-        result = self.cache.get(key, _MISSING)
+        if self._calls is not None:
+            with self._lock:
+                if self._rejected_lookup is not None:
+                    raise self._rejected_lookup
+                if self._position < len(self._calls):
+                    expected, result = self._calls[self._position]
+                    try:
+                        key = self._key(tool_name, args)
+                    except (TypeError, ValueError, RecursionError):
+                        key = None
+                    if key == expected:
+                        self._position += 1
+                        return result
+                self._rejected_lookup = CacheMissError(
+                    trace_id=self._trace_id,
+                    tool_name=tool_name,
+                    arg_count=len(args),
+                    position=self._position + 1,
+                )
+                raise self._rejected_lookup
+        result = self.cache.get(self._key(tool_name, args), _MISSING)
         if result is _MISSING:
             if self._trace_id == _UNSET_TRACE_ID:
                 # Bypass-the-factory bug: someone constructed
@@ -277,6 +323,19 @@ class StrictToolCache(ToolCache):
                 arg_count=len(args),
             )
         return result
+
+    def require_complete(self) -> None:
+        """Check that the original required calls were consumed in sequence."""
+        with self._lock:
+            if self._rejected_lookup is not None:
+                raise self._rejected_lookup
+            if self._calls is not None and self._position < len(self._calls):
+                raise ToolTranscriptError(
+                    "tool_calls_unconsumed",
+                    "Replay finished with required recorded tool calls left over.",
+                    consumed=self._position,
+                    recorded=len(self._calls),
+                )
 
 
 def make_strict_tool_cache(
@@ -318,58 +377,46 @@ def build_tool_cache(
     *,
     trace_id: str,
 ) -> StrictToolCache:
-    """Build a `StrictToolCache` from a trace's recorded tool spans (#108, 108b-2).
-
-    Each span with a recorded `output` becomes a cache entry keyed by
-    `ToolCache._key(span.name, span.args or {})`. A runner's
-    `tool_cache.lookup(span.name, args)` then returns the original output when
-    its replay `args` canonicalize to the recorded `span.args` — the
-    `use-original` policy: destructive tool side effects do not re-fire, and
-    the experiment varies only the proposed change, not the tool environment
-    (cardinal #10's "associated under cached-tool replay").
-
-    The cached value is the original tool output as a plain `str` — the
-    `Sensitive[str]` content unwrapped at this in-process boundary with an
-    audit reason (the cache map is never serialized; `ReportV01` carries no
-    tool spans). Tools that originally returned structured data surface here
-    as the canonical-JSON string the span recorded; a runner that needs a dict
-    parses it. Spans with no `output` are skipped (nothing to replay); a
-    repeated `(name, args)` key keeps the last span's output.
-
-    For the cache to HIT, the adapter must populate `ToolSpan.args` with the
-    original structured arguments (so the key matches the runner's replay
-    lookup). Adapters that leave `args=None` key by an empty dict — useful only
-    for zero-arg tools.
-    """
-    # Cardinal-#5 boundary (legibility, doctrine-review): the `entries` dict
-    # and the resulting `StrictToolCache.cache` hold the UNWRAPPED tool output
-    # as a plain value — by design, not a leak. The ToolCache contract returns
-    # plain values (`lookup(...) -> Any`): the runner consumes the cached
-    # output as the tool's return value, exactly as the real tool would have.
-    # The cache is per-trace, in-process, and NEVER serialized (ReportV01
-    # carries no tool spans / no cache), so no graph-walk / wire exposure
-    # exists at this boundary. This mirrors `cli_pipeline.build_delta_fn`,
-    # which unwraps `user_message`/`original_response` with an audit reason
-    # before handing the runner plain `str`. Wrapping the value would break
-    # the runner's `lookup(...) -> Any` contract.
-    entries: dict[str, Any] = {}
+    """Build an ordered, single-use transcript of the trace's tool calls."""
+    if not trace_id:
+        raise ValueError("build_tool_cache requires a source trace ID.")
+    calls: list[tuple[str, Any]] = []
+    invocation_ids: set[str] = set()
     for span in tool_spans:
-        if span.output is None:
+        if span.kind.lower() != "tool":
             continue
-        # `_key` canonicalizes (name, args) via canonical_json_bytes; a span
-        # whose `args` carries a non-JSON-serializable value raises here
-        # (a typed encoder error), surfacing the adapter bug rather than
-        # silently producing an unmatchable key (cardinal #1).
+        position = len(calls) + 1
+        if span.recording_error or span.output is None or span.tool_call_id in invocation_ids:
+            raise ToolTranscriptError(
+                "tool_recording_incomplete",
+                "A required tool invocation is incomplete or duplicated.",
+                reason=span.recording_error
+                or ("output_missing" if span.output is None else "duplicate_invocation_id"),
+                position=position,
+            )
+        if span.tool_call_id is not None:
+            invocation_ids.add(span.tool_call_id)
         key = ToolCache._key(span.name, span.args or {})
-        entries[key] = span.output.unwrap(
+        output = span.output.unwrap(
             reason="replay.tool_cache.build: use-original tool output for replay"
         )
-    return make_strict_tool_cache(entries, trace_id=trace_id)
+        try:
+            value = decode_recorded_json(output) if span.output_format == "json" else output
+        except (ValueError, RecursionError):
+            raise ToolTranscriptError(
+                "tool_recording_incomplete",
+                "A recorded tool result is not valid JSON.",
+                reason="invalid_result_json",
+                position=position,
+            ) from None
+        calls.append((key, value))
+    return StrictToolCache(calls=tuple(calls), policy="use-original", trace_id=trace_id)
 
 
 __all__ = [
     "CacheMissError",
     "StrictToolCache",
+    "ToolTranscriptError",
     "build_tool_cache",
     "make_strict_tool_cache",
 ]

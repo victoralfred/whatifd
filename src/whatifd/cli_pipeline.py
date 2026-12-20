@@ -37,6 +37,7 @@ import asyncio
 from typing import TYPE_CHECKING, cast
 
 from whatifd.adapters.protocols import JudgeResult
+from whatifd.adapters.tool_recording import decode_recorded_json
 from whatifd.contract import (
     AsyncRunner,
     ReplayConfig,
@@ -49,7 +50,7 @@ from whatifd.contract import (
 from whatifd.replay.kernel import replay_one_trace
 from whatifd.replay.kernel_async import replay_one_trace_async
 from whatifd.replay.result import ReplayFailure, ReplaySuccess
-from whatifd.replay.tool_cache import build_tool_cache
+from whatifd.replay.tool_cache import ToolTranscriptError, build_tool_cache
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -107,7 +108,26 @@ def build_delta_fn(
             reason="cli_pipeline.delta_fn: build ScoreCase.original_output"
         )
 
-        trace_input = TraceInput(user_message=user_message)
+        try:
+            decoded_context = (
+                decode_recorded_json(
+                    rt.replay_context.unwrap(reason="cli_pipeline: restore recorded input context")
+                )
+                if rt.replay_context is not None
+                else None
+            )
+            context = decoded_context if isinstance(decoded_context, dict) else None
+            if rt.replay_context is not None and context is None:
+                raise ValueError("Expected recorded context object.")
+            trace_input = TraceInput(
+                user_message=user_message, trace_id=rt.trace_id, context=context
+            )
+        except (ValueError, RecursionError):
+            raise _ReplayStageError(
+                replay_code="tool_recording_incomplete",
+                message="The source recorded invalid replay context.",
+                details={"reason": "invalid_replay_context"},
+            ) from None
         # Populate the strict `use-original` tool cache from the trace's
         # recorded tool spans (#108, 108b-2). A runner that calls
         # `tool_cache.lookup(name, args)` gets the original output back when
@@ -117,7 +137,18 @@ def build_delta_fn(
         # `ReplayFailure(tool_cache_miss)`, the correct cardinal-#1 surface.
         # Empty when the trace has no tool spans (e.g., the adapter emits
         # none, or a prompt-only agent), which preserves the prior behavior.
-        tool_cache = build_tool_cache(rt.tool_spans, trace_id=rt.trace_id)
+        try:
+            if rt.tool_recording_error is not None:
+                raise ToolTranscriptError(
+                    "tool_recording_incomplete",
+                    "The source could not supply a required transcript.",
+                    reason=rt.tool_recording_error,
+                )
+            tool_cache = build_tool_cache(rt.tool_spans, trace_id=rt.trace_id)
+        except ToolTranscriptError as exc:
+            raise _ReplayStageError(
+                replay_code=exc.code, message=str(exc), details=exc.details
+            ) from exc
 
         if is_async:
             # `asyncio.run` creates a fresh event loop and

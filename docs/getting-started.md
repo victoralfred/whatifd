@@ -37,16 +37,19 @@ selection:
   baseline_cohort: { limit: 20 }
   seed: 42
   max_source_traces: 10000
+  require_cluster_key: false
 ```
 
 `fork` selects only the configured cohorts before replaying or scoring. Omit `failure_cohort` for `regression_check`. Options apply to the snapshot emitted by your trace source.
 
 - `filter` optionally matches an exact, case-sensitive label in `RawTrace.metadata["tags"]`. Traces without a matching tag are excluded. Other expression formats are rejected at config load. Tag labels and cohort assignment are separate. A filter cannot reassign a trace to another cohort.
 - The failure cohort takes the first matching traces in source order. The baseline uses seeded reservoir sampling across the complete source snapshot. It chooses the same sample given the same input order and seed. Both cohorts replay in source order, up to their respective limits. Set a limit large enough to meet the trust floor if you intend to get a verdict.
+- Within one source snapshot, repeated copies of the same stable trace ID count once. Conflicting replay inputs, outputs, tool records, or cohort and cluster assignments for the same ID stop the run before replay. When session IDs are present, selection keeps the first eligible trace per cohort and session before applying each limit. The rates and intervals describe those representatives. They assume that the represented sessions are independent.
+- Set `require_cluster_key: true` when the experiment requires grouping. Traces with and without cluster identities in the same eligible snapshot make the run Inconclusive. With the default `false` and no cluster identities at all, the report states its independent-trace assumption.
 - `max_source_traces` defaults to 10,000 emitted traces. A run reads at most one extra trace to detect that the source exceeded the budget. It returns an Inconclusive report before replay if the snapshot is too large. Configure the query, time window, and any request or span limits at the source, particularly for providers that assemble spans before yielding a trace.
 - The Markdown and JSON report matched and selected counts, the selection method and the cap. `runtime.selection_seed` records the seed. Each JSON selection finding includes a SHA-256 digest of the canonical JSON array of selected IDs in replay order, so a reviewer with the source snapshot can verify membership without putting the ID list in the report.
 
-Programmatic callers can supply `selection=SelectionConfig(...)`. With `selection` omitted, `run_pipeline` treats the incoming iterator as an already selected source.
+Programmatic callers can supply `selection=SelectionConfig(...)`. With `selection` omitted, the incoming iterator supplies the eligible cohorts. Identity and cluster checks still apply.
 
 ## Evidence required for Ship
 

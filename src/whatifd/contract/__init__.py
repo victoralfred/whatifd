@@ -55,6 +55,10 @@ class TraceInput(BaseModel):
     user_message: str = Field(
         ..., description="The user-visible message that originally entered the agent."
     )
+    trace_id: str | None = Field(default=None, description="Stable provider trace identifier.")
+    context: dict[str, Any] | None = Field(
+        default=None, description="Captured structured input for replay, if supplied by the source."
+    )
     metadata: dict[str, Any] = Field(
         default_factory=dict,
         description="Free-form trace metadata pulled from the source tracer.",
@@ -185,6 +189,12 @@ class ToolSpan(BaseModel):
     )
     output: Sensitive[str] | None = Field(
         default=None, description="Tool output/result — user content, wrapped as Sensitive[str]."
+    )
+    output_format: Literal["text", "json"] = Field(
+        default="text", description="Encoding of the recorded output, declared by the source."
+    )
+    recording_error: str | None = Field(
+        default=None, description="Why a provider tool record is incomplete or ambiguous."
     )
     args: dict[str, Any] | None = Field(
         default=None,

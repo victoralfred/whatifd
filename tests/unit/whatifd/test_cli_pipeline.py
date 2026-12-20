@@ -193,8 +193,15 @@ def test_original_tool_spans_threaded_into_score_case() -> None:
         ],
     )
     scorer = _ScoringScorer(score=0.5)
+
+    def consume_search(
+        trace_input: TraceInput, config: ReplayConfig, tool_cache: ToolCache
+    ) -> ReplayOutput:
+        assert tool_cache.lookup("search", {}) == "the tool result"
+        return _sync_runner(trace_input, config, tool_cache)
+
     delta_fn = build_delta_fn(
-        loaded_runner=_loaded(_sync_runner, "sync"),
+        loaded_runner=_loaded(consume_search, "sync"),
         scorer=scorer,
         change=_change(),
         replay_timeout_seconds=10.0,

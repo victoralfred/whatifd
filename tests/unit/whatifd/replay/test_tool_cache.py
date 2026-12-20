@@ -31,6 +31,7 @@ from whatifd.exceptions import InvariantViolationError
 from whatifd.replay.tool_cache import (
     CacheMissError,
     StrictToolCache,
+    ToolTranscriptError,
     build_tool_cache,
     make_strict_tool_cache,
 )
@@ -242,6 +243,16 @@ class TestCacheMissError:
 
 
 class TestBuildToolCache:
+    def test_consumes_repeated_calls_in_order(self) -> None:
+        spans = [
+            ToolSpan(name="read", args={"k": "item"}, output=result, tool_call_id=str(index))
+            for index, result in enumerate(("first", "second"))
+        ]
+        cache = build_tool_cache(spans, trace_id="t-1")
+        assert [cache.lookup("read", {"k": "item"}) for _ in range(2)] == ["first", "second"]
+        with pytest.raises(CacheMissError):
+            cache.lookup("read", {"k": "item"})
+
     def test_recorded_span_hits_on_matching_args(self) -> None:
         # A span with structured args + output becomes a cache entry the
         # runner's lookup(name, args) hits when args match.
@@ -267,12 +278,12 @@ class TestBuildToolCache:
         with pytest.raises(CacheMissError):
             cache.lookup("search", {"q": "stocks"})
 
-    def test_span_without_output_is_skipped(self) -> None:
-        # No recorded output → nothing to replay → not cached → miss.
+    def test_span_without_output_is_a_recording_failure(self) -> None:
         spans = [ToolSpan(name="search", args={"q": "weather"})]
-        cache = build_tool_cache(spans, trace_id="t-1")
-        with pytest.raises(CacheMissError):
-            cache.lookup("search", {"q": "weather"})
+        with pytest.raises(ToolTranscriptError) as failure:
+            build_tool_cache(spans, trace_id="t-1")
+        assert failure.value.code == "tool_recording_incomplete"
+        assert failure.value.details["reason"] == "output_missing"
 
     def test_none_args_keys_by_empty_dict(self) -> None:
         # A zero-arg tool: args=None keys by {} and hits a no-arg lookup.

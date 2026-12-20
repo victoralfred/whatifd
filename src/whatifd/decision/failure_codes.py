@@ -84,6 +84,27 @@ _REGISTRY_BUILDER: dict[str, FailureCodeSpec] = {
         ),
     ),
     # ----- selection stage ------------------------------------------------
+    "trace_identity_invalid": FailureCodeSpec(
+        stage="selection",
+        default_scope="run",
+        required_details=("row",),
+        retryable_default=False,
+        description="A source row cannot be assigned a comparable trace identity.",
+    ),
+    "trace_identity_conflict": FailureCodeSpec(
+        stage="selection",
+        default_scope="run",
+        required_details=("conflicting_ids", "duplicate_rows"),
+        retryable_default=False,
+        description="The same source trace ID has conflicting records.",
+    ),
+    "cluster_identity_missing": FailureCodeSpec(
+        stage="selection",
+        default_scope="run",
+        required_details=("missing", "with_cluster"),
+        retryable_default=False,
+        description="Eligible traces lack cluster identity where required.",
+    ),
     "selection_scan_limit_exceeded": FailureCodeSpec(
         stage="selection",
         default_scope="run",
@@ -92,6 +113,20 @@ _REGISTRY_BUILDER: dict[str, FailureCodeSpec] = {
         description="The source snapshot exceeded its trace scan budget before selection completed.",
     ),
     # ----- replay stage ---------------------------------------------------
+    "tool_recording_incomplete": FailureCodeSpec(
+        stage="replay",
+        default_scope="trace",
+        required_details=("reason",),
+        retryable_default=False,
+        description="A required tool invocation lacks usable recorded input or output.",
+    ),
+    "tool_calls_unconsumed": FailureCodeSpec(
+        stage="replay",
+        default_scope="trace",
+        required_details=("consumed", "recorded"),
+        retryable_default=False,
+        description="The replay returned before using all required tool invocations.",
+    ),
     "tool_cache_miss": FailureCodeSpec(
         stage="replay",
         default_scope="trace",

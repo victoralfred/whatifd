@@ -105,7 +105,12 @@ def render_full_report(report: ReportV01) -> str:
     selection_messages = [
         f"- {finding.message}"
         for finding in report.decision_findings
-        if finding.code == "cohort_selection_applied"
+        if finding.code
+        in {
+            "cohort_selection_applied",
+            "source_identity_accounting",
+            "cohort_identity_accounting",
+        }
     ]
     if selection_messages:
         sections.append(["## Cohort selection", "", *selection_messages])
@@ -113,7 +118,7 @@ def render_full_report(report: ReportV01) -> str:
     accounting_messages = [
         f"- {finding.message}"
         for finding in report.decision_findings
-        if finding.code == "cohort_observation_accounting"
+        if finding.code in {"cohort_observation_accounting", "replay_recording_coverage"}
     ]
     if accounting_messages:
         sections.append(["## Observation accounting", "", *accounting_messages])

@@ -22,6 +22,16 @@ Format per entry:
 
 ## Open cascades (must resolve before schema freeze)
 
+### Audit W09/W10 — provider export integrity
+
+**Langfuse window** Assemble Observations v2 rows across cursor pages before replay. Bound the observation window and row count. The CLI uses the previous 24 hours by default. Allow an explicit start and end for repeatable backfills. A provider request error or an incomplete snapshot stops the run before scoring.
+
+**Phoenix records** Normalize DataFrame columns and nested OpenInference attributes before wrapping content and resolving spans. Require a unique root and a connected tree when child links are present. Missing content, orphaned spans, and conflicting aliases produce an unusable trace with a safe diagnostic. A missing trace ID makes the snapshot unattributable and fails the read.
+
+**Verification** SDK wire fixtures cover Langfuse cursor traversal and failure responses and Phoenix DataFrame decoding. Live Langfuse verification requires a dedicated test project and known fixture window.
+
+**Review follow-up** Provider read failures enter the report as a blocking Inconclusive finding with remediation. The Langfuse v2 classifier receives wrapped content without raw child observations. Phoenix distinguishes an unencodable payload from a conflicting export record. Claude doctrine comments carry a bounded text projection of the reviewer output. Provider error bodies and raw model responses stay in the review job. Claude can inspect unchanged source in pinned Git commits, and a published blocker requires a cited head excerpt. The credentialed job continues to use the base checkout and reads candidate objects as data.
+
 ### Audit W07/W08 — replay isolation and private evidence
 
 **Trust boundary** Keep credentialed providers and the harness on the trusted base. An immutable OCI image can run the replay protocol in a disposable, network-disabled container. Tool lookups use the recorded broker. Offline model inference may live inside the candidate image.

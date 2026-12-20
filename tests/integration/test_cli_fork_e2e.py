@@ -214,6 +214,39 @@ def test_fork_aborts_over_budget_source_before_replay(
     assert failure["details"] == {"limit": 5}
 
 
+def test_fork_reports_langfuse_sdk_setup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider_detail = "PRIVATE_LANGFUSE_SDK_SETUP_FIXTURE"
+
+    def fail_sdk_setup(**_kwargs: object) -> None:
+        raise ValueError(provider_detail)
+
+    def run(*_args):
+        pytest.fail("replay started despite failed SDK initialization")
+
+    monkeypatch.setattr("langfuse.Langfuse", fail_sdk_setup)
+    monkeypatch.setattr(sys.modules[_RUNNER_FIXTURE_MODULE], "run", run)
+    monkeypatch.setenv("LANGFUSE_HOST", "https://langfuse.invalid")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-fixture")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-fixture")
+    cfg_path = _write_config(tmp_path)
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    cfg["source"]["adapter"] = "langfuse"
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+    exit_code, report = _fork_json(tmp_path, cfg_path)
+    assert exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE == 2
+    assert report["verdict_state"] == "inconclusive"
+    assert not report["cohort_results"]
+    (failure,) = report["failures"]
+    assert failure["code"] == "source_snapshot_unavailable"
+    assert failure["details"] == {"reason": "client_setup", "exception_type": "ValueError"}
+    assert "Check LANGFUSE_HOST" in failure["message"]
+    assert provider_detail not in (tmp_path / "verdict.json").read_text(encoding="utf-8")
+    assert provider_detail not in (tmp_path / "verdict.md").read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("invalid", ["NaN", "Infinity", "-Infinity", "1.01"])
 def test_fork_rejects_invalid_paired_scores(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, invalid: str

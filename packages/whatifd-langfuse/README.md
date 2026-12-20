@@ -8,12 +8,13 @@ Langfuse `TraceSource` adapter for [whatifd](https://github.com/victoralfred/wha
 pip install whatifd-langfuse
 ```
 
-Pulls `whatifd` and `langfuse>=4.5.1,<5.0` (industry-standard library pinning: lower bound + major-version cap).
+Supports Python SDK `langfuse>=4.18,<6` and the [Observations v2 API](https://langfuse.com/docs/api-and-data-platform/features/public-api#observations-api-v2) on Langfuse Cloud and compatible self-hosted servers.
 
 ## Usage
 
 ```python
 import os
+from datetime import datetime
 from langfuse.api import LangfuseAPI
 from whatifd_langfuse import LangfuseTraceSource
 
@@ -25,39 +26,30 @@ api = LangfuseAPI(
 
 source = LangfuseTraceSource(
     api=api,
-    cohort_classifier=lambda trace: "failure" if "failed" in (trace.tags or []) else "baseline",
+    cohort_classifier=lambda trace: "failure" if "failure" in (trace.tags or []) else "baseline",
+    from_start_time=datetime.fromisoformat("2026-12-18T00:00:00+00:00"),
+    to_start_time=datetime.fromisoformat("2026-12-19T00:00:00+00:00"),
     page_limit=50,
-    max_traces=200,  # cap iteration so a fixture run can't drain a production project
+    max_traces=200,
 )
 
 for raw in source.iter_traces():
     print(raw.trace_id, raw.cohort)
 ```
 
-## Cardinal alignment
+The default window is the 24 hours before the run. `whatifd fork` accepts timezone-aware `source.langfuse_from` and `source.langfuse_to` to make the window explicit. The start is inclusive and the end is exclusive.
 
-- **#5 Sensitive at the boundary:** every text field that carries user content (`user_message`, `original_response`) is wrapped at construction. Trace `input` / `output` may be string, dict, or list per Langfuse's typed-Any field; the adapter projects to a canonical JSON string (sort_keys=True for determinism) and wraps.
-- **#9 orchestration, not compute:** streaming pagination is I/O-bound; `iter_traces` is a generator, never a list build-up.
-- **#10 statistical claims:** `cluster_key_support()` returns an empty `available_keys` tuple. Surfacing Langfuse `user_id` / `session_id` as cluster keys is an inferential commitment that v0.1 does NOT make; v0.2+ may add explicit per-field opt-in.
+The adapter follows the cursor through the window before yielding any traces. That lets it collect child observations even when they arrive on later pages. It reads at most 50,000 observations by default and rejects a snapshot that exceeds the cap. `max_traces` limits the number of assembled traces emitted. Use a narrower window to reduce fetch volume. Programmatic `list_kwargs` supports `trace_id`, `user_id`, `session_id`, `environment`, and `expand_metadata`. Trace-wide filters retain child observations.
+
+The root's input, output, and provider user and session identifiers are wrapped as `Sensitive[str]` in the Observations v2 classifier view. Trace tags drive cohort assignment and `sessionId` supplies the cluster key. Langfuse can explicitly mark an observation as the logical root even when its physical parent lives outside the export. Every other observation in the trace must connect to that root. A missing or ambiguous root, missing root input/output, or trace extending past the query window marks the trace unusable. Failed snapshot reads produce Inconclusive reports with a safe provider diagnostic and guidance before replay starts.
+
+For older self-hosted servers that still expose the legacy trace endpoints, Python callers can set `legacy=True` with SDK v4. The CLI and current SDK clients use Observations v2 by default.
 
 ## Testing
 
-The package ships two test surfaces:
+`tests/test_observations_v2.py` exercises the installed Langfuse SDK with synthetic HTTP responses. The legacy cassette in `tests/test_recorded_smoke.py` covers the older endpoint separately.
 
-1. **Mocked-client conformance** (`tests/test_conformance.py`) — runs the parent repo's `TraceSourceConformance` harness against an in-file fake `LangfuseAPI`. No network. CI runs this on every change.
-
-2. **Recorded real-network smoke** (`tests/test_recorded_smoke.py`) — runs against a real Langfuse instance using credentials in environment variables. The first run records HTTP cassettes via `pytest-recording`; subsequent runs replay from the cassette. CI replays from the committed cassette; recording is a local dev step.
-
-### Recording cassettes (one-time, by a contributor with credentials)
-
-```bash
-LANGFUSE_HOST=https://cloud.langfuse.com \
-LANGFUSE_PUBLIC_KEY=pk-... \
-LANGFUSE_SECRET_KEY=sk-... \
-uv run pytest packages/whatifd-langfuse/tests/test_recorded_smoke.py --record-mode=once
-```
-
-The cassette is committed under `tests/cassettes/`. Sensitive headers (`Authorization`, `x-langfuse-public-key`) are filtered out by the `vcr_config` fixture.
+For the opt-in read-only smoke test, set `WHATIFD_TEST_LANGFUSE_HOST`, `WHATIFD_TEST_LANGFUSE_PUBLIC_KEY`, `WHATIFD_TEST_LANGFUSE_SECRET_KEY`, `WHATIFD_TEST_LANGFUSE_TRACE_ID`, `WHATIFD_TEST_LANGFUSE_FROM`, and `WHATIFD_TEST_LANGFUSE_TO` for a known fixture trace in a dedicated project. Then run `uv run pytest packages/whatifd-langfuse/tests/test_observations_v2.py -k dedicated`.
 
 ## Contributor setup
 
@@ -73,4 +65,4 @@ The `--group workspace` flag pulls the in-tree `whatifd-langfuse` editable insta
 
 ## Stability
 
-Pre-1.0; the adapter follows whatifd's v0.1 stability contract. The Langfuse SDK upper-cap (`<5.0`) reserves the next major for a coordinated migration if Langfuse changes the `LangfuseAPI.trace.list(...)` shape.
+The adapter follows whatifd's pre-1.0 stability contract.

@@ -1,4 +1,4 @@
-"""Real-network smoke against a recorded Langfuse cassette.
+"""Legacy self-hosted trace API smoke against a recorded Langfuse cassette.
 
 Industry-standard CI strategy for SDK adapters: `pytest-recording`
 (built on `vcrpy`) records HTTP interactions to YAML cassettes on
@@ -16,10 +16,10 @@ in CI. Sensitive headers are filtered.
 
 ## Recording cassettes
 
-A contributor with real credentials runs:
+A contributor with SDK v4 and a dedicated legacy self-hosted fixture runs:
 
 ```bash
-LANGFUSE_HOST=https://cloud.langfuse.com \\
+LANGFUSE_HOST=https://langfuse-test.example.com \\
 LANGFUSE_PUBLIC_KEY=pk-... \\
 LANGFUSE_SECRET_KEY=sk-... \\
 uv run pytest packages/whatifd-langfuse/tests/test_recorded_smoke.py \\
@@ -400,11 +400,14 @@ def test_iter_traces_smoke(  # type: ignore[no-untyped-def]
 
     from whatifd_langfuse import LangfuseTraceSource
 
+    if not callable(getattr(langfuse_api.trace, "list", None)):
+        pytest.skip("The historical cassette requires the Langfuse v4 legacy API.")
     source = LangfuseTraceSource(
         api=langfuse_api,
         cohort_classifier=lambda _t: "failure",
         page_limit=5,
         max_traces=5,
+        legacy=True,
     )
     emitted = list(source.iter_traces())
     # Load-bearing lower bound: the committed cassette covers a

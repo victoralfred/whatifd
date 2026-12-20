@@ -48,9 +48,12 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING
 
+from whatifd.adapters.protocols import TraceSourceError
 from whatifd.adapters.stub import StubScorer, StubTraceSource
 
 if TYPE_CHECKING:
+    from langfuse.api import LangfuseAPI  # type: ignore[import-not-found,unused-ignore]
+
     from whatifd.adapters.protocols import Scorer, TraceSource
     from whatifd.config import ScorerConfig, SourceConfig
 
@@ -94,7 +97,7 @@ def build_trace_source(cfg: SourceConfig) -> TraceSource:
     if name == "stub":
         return StubTraceSource(specs=[])
     if name == "langfuse":
-        return _build_langfuse_source()
+        return _build_langfuse_source(cfg)
     if name == "phoenix":
         return _build_phoenix_source(cfg)
     if name == "datadog":
@@ -219,7 +222,7 @@ def build_scorer(cfg: ScorerConfig) -> Scorer:
     )
 
 
-def _build_langfuse_source() -> TraceSource:
+def _build_langfuse_source(cfg: SourceConfig) -> TraceSource:
     host = next((os.environ.get(k) for k in _LANGFUSE_HOST_ENV_KEYS if os.environ.get(k)), None)
     public_key = os.environ.get("LANGFUSE_PUBLIC_KEY")
     secret_key = os.environ.get("LANGFUSE_SECRET_KEY")
@@ -252,39 +255,25 @@ def _build_langfuse_source() -> TraceSource:
             "with `pip install whatifd-langfuse`."
         ) from exc
 
-    # Wrap the Langfuse client construction in the same boundary
-    # catch as the import: a malformed host, an auth handshake
-    # failure, or any other constructor-time exception from the
-    # SDK MUST surface as `AdapterFactoryError` for the CLI to
-    # convert to setup-failure exit code (cardinal #1: every
-    # expected failure is structured data, not a leaked stack
-    # trace). Without this catch, a typo in `LANGFUSE_HOST` could
-    # propagate as a raw `ValueError` past the CLI's
-    # `AdapterFactoryError` handler.
-    try:
-        client = Langfuse(host=host, public_key=public_key, secret_key=secret_key)
-        source: TraceSource = LangfuseTraceSource(
-            # The real `LangfuseAPI` structurally satisfies the adapter's
-            # `_LangfuseAPILike` Protocol (the adapter types `api` as a
-            # structural subset so tests can pass a mock). mypy can't verify
-            # the SDK class against a Protocol defined in the adapter package
-            # without importing it, so narrow here.
-            api=client.api,  # type: ignore[arg-type,unused-ignore]
-            # Default cohort classifier: tags-based, mirroring
-            # the whatifd-langfuse README. v0.2 adds config-driven
-            # classifier selection (see cascade-catalog).
-            cohort_classifier=lambda t: (
-                "failure" if "failure" in (getattr(t, "tags", None) or []) else "baseline"
-            ),
-        )
-    except AdapterFactoryError:
-        # Already typed; let it propagate without re-wrapping.
-        raise
-    except Exception as exc:
-        raise AdapterFactoryError(
-            f"langfuse adapter construction failed: {type(exc).__name__}: {exc}. "
-            "Check LANGFUSE_HOST format and credential validity."
-        ) from exc
+    def connect() -> LangfuseAPI:
+        # Initialize at ingestion so the pipeline can report setup failures
+        # with the same typed boundary it uses for provider reads.
+        # Both supported SDK lines accept base_url (tested with 4.18 and 5.3).
+        try:
+            return Langfuse(base_url=host, public_key=public_key, secret_key=secret_key).api
+        except Exception as exc:
+            raise TraceSourceError(
+                TraceSourceError.Reason.CLIENT_SETUP, exception_type=type(exc).__name__
+            ) from None
+
+    source: TraceSource = LangfuseTraceSource(
+        api=connect,  # type: ignore[arg-type,unused-ignore]
+        cohort_classifier=lambda t: (
+            "failure" if "failure" in (getattr(t, "tags", None) or []) else "baseline"
+        ),
+        from_start_time=cfg.langfuse_from,
+        to_start_time=cfg.langfuse_to,
+    )
     return source
 
 

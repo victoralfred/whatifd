@@ -87,11 +87,32 @@ MAX_SOURCE_BYTES = 192_000
 MAX_SOURCE_LINES = 48
 MAX_SOURCE_LINE_LENGTH = 240
 SOURCE_DIRECTORIES = (
-    "src/", "packages/", "tests/", "tools/", "docs/", "scripts/", "examples/",
-    "integrations/", ".github/workflows/", ".mcp/", ".claude/skills/",
+    "src/",
+    "packages/",
+    "tests/",
+    "tools/",
+    "docs/",
+    "scripts/",
+    "examples/",
+    "integrations/",
+    ".github/workflows/",
+    ".mcp/",
+    ".claude/skills/",
 )
 SOURCE_ROOT_FILES = {"pyproject.toml", "README.md", "CHANGELOG.md", "CLAUDE.md", "DESIGN.md"}
-SOURCE_SUFFIXES = {".py", ".md", ".yml", ".yaml", ".toml", ".sh", ".js", ".ts", ".go", ".rs", ".json"}
+SOURCE_SUFFIXES = {
+    ".py",
+    ".md",
+    ".yml",
+    ".yaml",
+    ".toml",
+    ".sh",
+    ".js",
+    ".ts",
+    ".go",
+    ".rs",
+    ".json",
+}
 SOURCE_SYMBOL = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,80}")
 SOURCE_PATH = re.compile(r"[A-Za-z0-9_./-]{1,240}")
 
@@ -110,8 +131,12 @@ VERDICT_FORMAT: OutputConfigParam = {
                 "cardinal_rule_citations": STRING_ARRAY,
             },
             "required": [
-                "state", "summary", "blocking_issues", "blocking_evidence",
-                "suggestions", "cardinal_rule_citations",
+                "state",
+                "summary",
+                "blocking_issues",
+                "blocking_evidence",
+                "suggestions",
+                "cardinal_rule_citations",
             ],
             "additionalProperties": False,
         },
@@ -210,16 +235,31 @@ class ReviewSource:
             raise ValueError("Requested revision is unavailable.")
         revision = self.revisions[side]
         symbol = inputs.get("symbol")
-        if symbol is not None and (not isinstance(symbol, str) or not SOURCE_SYMBOL.fullmatch(symbol)):
+        if symbol is not None and (
+            not isinstance(symbol, str) or not SOURCE_SYMBOL.fullmatch(symbol)
+        ):
             raise ValueError("Expected a literal identifier.")
 
         if tool == "find_symbol" and symbol is not None:
             matches = self._git(
-                "grep", "-l", "-z", "--no-textconv", "-I", "-w", "-F", "-e", symbol,
-                revision, "--", *SOURCE_DIRECTORIES, *sorted(SOURCE_ROOT_FILES),
+                "grep",
+                "-l",
+                "-z",
+                "--no-textconv",
+                "-I",
+                "-w",
+                "-F",
+                "-e",
+                symbol,
+                revision,
+                "--",
+                *SOURCE_DIRECTORIES,
+                *sorted(SOURCE_ROOT_FILES),
                 allowed_codes=(0, 1),
             )
-            paths = [entry.partition(":")[2] for entry in matches.decode(errors="replace").split("\0")]
+            paths = [
+                entry.partition(":")[2] for entry in matches.decode(errors="replace").split("\0")
+            ]
             paths = [path for path in paths if self._allowed_path(path)]
             if not paths:
                 return "No matching source files in the search scope."
@@ -433,11 +473,15 @@ def parse_response(
         supported_blockers = []
         if isinstance(citations, list) and len(citations) == len(blockers):
             for issue, ids in zip(blockers, citations, strict=True):
-                if not isinstance(ids, list) or not all(isinstance(item, str) and item in excerpts for item in ids):
+                if not isinstance(ids, list) or not all(
+                    isinstance(item, str) and item in excerpts for item in ids
+                ):
                     continue
-                locations = list(dict.fromkeys(
-                    excerpts[item].location for item in ids if excerpts[item].revision == "head"
-                ))
+                locations = list(
+                    dict.fromkeys(
+                        excerpts[item].location for item in ids if excerpts[item].revision == "head"
+                    )
+                )
                 if locations:
                     supported_blockers.append(f"Reviewed {', '.join(locations[:3])}. {issue}")
         if not supported_blockers:
@@ -485,13 +529,19 @@ def review_with_claude(
     ]
     system = SYSTEM_PROMPT + CONTEXT_INSTRUCTIONS
     if source is None:
-        system += "\nRepository source access is unavailable. Use Inconclusive for any suspected blocker."
+        system += (
+            "\nRepository source access is unavailable. Use Inconclusive for any suspected blocker."
+        )
     calls = 0
     for round_number in range(MAX_TOOL_ROUNDS + 1):
-        tool_budget_available = source is not None and round_number < MAX_TOOL_ROUNDS and calls < MAX_TOOL_CALLS
+        tool_budget_available = (
+            source is not None and round_number < MAX_TOOL_ROUNDS and calls < MAX_TOOL_CALLS
+        )
         if not tool_budget_available and source is not None:
             system += "\nThe source lookup budget is exhausted. Return a final verdict using the evidence gathered."
-        tool_choice: ToolChoiceParam = {"type": "auto"} if tool_budget_available else {"type": "none"}
+        tool_choice: ToolChoiceParam = (
+            {"type": "auto"} if tool_budget_available else {"type": "none"}
+        )
         message = client.messages.create(
             model=model,
             max_tokens=MAX_OUTPUT_TOKENS,
@@ -590,8 +640,12 @@ def main() -> int:
         default=os.getenv("ANTHROPIC_MODEL", DEFAULT_MODEL),
         help=f"Anthropic model ID (default: {DEFAULT_MODEL}; override via --model or ANTHROPIC_MODEL env)",
     )
-    parser.add_argument("--head-revision", help="Exact locally available PR head commit SHA for source lookup")
-    parser.add_argument("--base-revision", help="Exact locally available PR base commit SHA for comparison")
+    parser.add_argument(
+        "--head-revision", help="Exact locally available PR head commit SHA for source lookup"
+    )
+    parser.add_argument(
+        "--base-revision", help="Exact locally available PR base commit SHA for comparison"
+    )
     args = parser.parse_args()
     if args.base_revision and not args.head_revision:
         parser.error("--base-revision requires --head-revision")
@@ -654,7 +708,8 @@ def main() -> int:
             try:
                 source = (
                     ReviewSource(head=args.head_revision, base=args.base_revision)
-                    if args.head_revision else None
+                    if args.head_revision
+                    else None
                 )
             except ValueError:
                 verdict = ReviewVerdict(
@@ -675,8 +730,13 @@ def main() -> int:
 
 
 def review_pr(
-    title: str, body: str, diff: str, files: list[str],
-    api_key: str, model: str, source: ReviewSource | None,
+    title: str,
+    body: str,
+    diff: str,
+    files: list[str],
+    api_key: str,
+    model: str,
+    source: ReviewSource | None,
 ) -> ReviewVerdict:
     try:
         return review_with_claude(title, body, diff, files, api_key, model, source)

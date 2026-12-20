@@ -124,7 +124,10 @@ def _type_to_schema(tp: Any, defs: dict[str, dict[str, Any]]) -> dict[str, Any]:
         return {"enum": list(args)}
 
     if origin is Union or origin is types.UnionType:
-        return {"oneOf": [_type_to_schema(a, defs) for a in args]}
+        # JSON Schema's number type already includes integers. An
+        # exclusive union would reject ordinary integral values.
+        keyword = "anyOf" if int in args and float in args else "oneOf"
+        return {keyword: [_type_to_schema(a, defs) for a in args]}
 
     if origin in (list, tuple):
         # tuple[T, ...] (variadic) and list[T] both project as arrays.

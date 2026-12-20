@@ -40,7 +40,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
-from typing import Literal
+from decimal import Decimal
 
 from whatifd.adapters.protocols import RawTrace, TraceSkipReason, TraceSource, TraceSourceError
 from whatifd.cache.summary import CacheSummary
@@ -57,6 +57,7 @@ from whatifd.replay.closure_errors import (
     _ScorerStructuralError,
     _ScorerUnavailableError,
 )
+from whatifd.report.evidence import EvidenceCapture, Observation, ObservationState
 from whatifd.report.models_v01 import ReportV01
 from whatifd.report.projection import project_to_report_v01
 from whatifd.selection import SelectionError, select_traces
@@ -70,12 +71,12 @@ from whatifd.statistical import (
 from whatifd.types.cohort import CIUnavailableReason, CohortResult
 from whatifd.types.failure import FailureRecord
 from whatifd.types.finding import DecisionFinding
-from whatifd.types.manifest import RunManifest
+from whatifd.types.manifest import ExperimentShape, RunManifest
 from whatifd.types.policy import DecisionPolicy, TrustFloor
 from whatifd.types.primitives import DecimalString, JsonPrimitive
 from whatifd.types.sensitive import sensitive_unwrap_scope
 from whatifd.types.statistical import MethodologyDisclosure, MultiplicityDisclosure
-from whatifd.types.verdict import Inconclusive
+from whatifd.types.verdict import Inconclusive, Verdict
 
 _SAFE_TRACE_SKIP_REASONS = frozenset(reason.value for reason in TraceSkipReason)
 
@@ -97,12 +98,9 @@ class _CohortBuckets:
     deltas: tuple[float, ...]
 
 
-_OutcomeState = Literal["unusable", "replay_failed", "score_failed", "scored", "stage_unknown"]
-
-
 @dataclass(frozen=True, slots=True)
 class _TraceOutcome:
-    state: _OutcomeState
+    state: ObservationState
     delta: float | None = None
     failure: FailureRecord | None = None
 
@@ -119,6 +117,7 @@ def run_pipeline(
     selection: SelectionConfig | None = None,
     ingest_timeout_seconds: float | None = None,
     run_deadline: Deadline | None = None,
+    evidence: EvidenceCapture | None = None,
 ) -> ReportV01:
     """Drive the pipeline end-to-end and return a `ReportV01`.
 
@@ -129,6 +128,7 @@ def run_pipeline(
     runtime = replace(runtime, trust_floor=floor, decision_policy=policy)
     if selection is not None:
         runtime = replace(runtime, selection_seed=selection.seed)
+    methodology = _decision_methodology(runtime, methodology)
     ingest_deadline = run_deadline
     if ingest_timeout_seconds is not None:
         ingest_deadline = (
@@ -141,17 +141,20 @@ def run_pipeline(
             report = _run_pipeline(
                 trace_source,
                 delta_fn=delta_fn,
-                floor=floor,
-                policy=policy,
                 runtime=runtime,
                 methodology=methodology,
                 cache_summary=cache_summary,
                 selection=selection,
                 ingest_deadline=ingest_deadline,
                 run_deadline=run_deadline,
+                evidence=evidence,
             )
             if run_deadline is not None:
                 run_deadline.remaining()
+            if evidence is not None:
+                evidence.evaluation_complete = not any(
+                    failure.scope == "run" for failure in report.failures
+                )
         except DeadlineExceededError as exc:
             report = _blocked_run_report(
                 make_failure_record(
@@ -181,9 +184,78 @@ def runner_cleanup_failure_report(
             message="The supervisor could not confirm replay runner teardown.",
         ),
         runtime=runtime,
-        methodology=methodology,
+        methodology=_decision_methodology(runtime, methodology),
         cache_summary=cache_summary,
     )
+
+
+def _decision_methodology(
+    runtime: RunManifest, methodology: MethodologyDisclosure
+) -> MethodologyDisclosure:
+    endpoints = active_endpoints(runtime.decision_policy, runtime.experiment_shape)
+    names = [f"{item.cohort}.{item.metric}.{item.direction}" for item in endpoints]
+    if any(item.cohort == "baseline" for item in endpoints):
+        names.append("baseline.severe_regression")
+    epsilon = Decimal(str(runtime.decision_policy.practical_delta_epsilon))
+    return replace(
+        methodology,
+        primary_endpoints=tuple(names),
+        cohorts=tuple(dict.fromkeys(item.cohort for item in endpoints)),
+        multiplicity=MultiplicityDisclosure(
+            primary_endpoint_count=endpoint_count(endpoints),
+            correction="bonferroni",
+            reason="Exact one-sided rate bounds share a 5% error budget across declared endpoints.",
+        ),
+        effect_size=replace(
+            methodology.effect_size,
+            practical_delta=DecimalString(format(epsilon, "f")),
+            practical_delta_source="policy",
+        ),
+    )
+
+
+def _decide(
+    buckets: tuple[_CohortBuckets, ...],
+    floor: TrustFloor,
+    policy: DecisionPolicy,
+    shape: ExperimentShape,
+) -> Verdict:
+    return compute_verdict(
+        tuple(_cohort_result_from_bucket(bucket, policy=policy, floor=floor) for bucket in buckets),
+        floor,
+        policy,
+        experiment_shape=shape,
+        severe_counts={
+            bucket.name: sum(delta <= SEVERE_DELTA for delta in bucket.deltas)
+            for bucket in buckets
+            if bucket.name == "baseline"
+        },
+    )
+
+
+def decide_from_observations(
+    observations: tuple[Observation, ...],
+    floor: TrustFloor,
+    policy: DecisionPolicy,
+    shape: ExperimentShape,
+) -> Verdict:
+    """Reconstruct a verdict from the retained decision inputs without rerunning providers."""
+    counts: dict[str, Counter[ObservationState]] = {}
+    deltas: dict[str, list[float]] = {}
+    for row in observations:
+        counts.setdefault(row.cohort, Counter())[row.state] += 1
+        if row.delta is not None:
+            deltas.setdefault(row.cohort, []).append(row.delta)
+    buckets = tuple(
+        _CohortBuckets(
+            name,
+            sum(states.values()),
+            states["scored"] + states["score_failed"],
+            tuple(deltas.get(name, ())),
+        )
+        for name, states in sorted(counts.items())
+    )
+    return _decide(buckets, floor, policy, shape)
 
 
 def _blocked_run_report(
@@ -213,22 +285,26 @@ def _run_pipeline(
     trace_source: TraceSource,
     *,
     delta_fn: Callable[[RawTrace], float],
-    floor: TrustFloor,
-    policy: DecisionPolicy,
     runtime: RunManifest,
     methodology: MethodologyDisclosure,
     cache_summary: CacheSummary,
     selection: SelectionConfig | None,
     ingest_deadline: Deadline | None,
     run_deadline: Deadline | None,
+    evidence: EvidenceCapture | None,
 ) -> ReportV01:
+    def select_snapshot() -> tuple[list[RawTrace], list[DecisionFinding]]:
+        return select_traces(
+            trace_source.iter_traces(),
+            selection,
+            observe_source=evidence.observe_source if evidence is not None else None,
+        )
+
     try:
         if ingest_deadline is None:
-            raw_traces, selection_findings = select_traces(trace_source.iter_traces(), selection)
+            raw_traces, selection_findings = select_snapshot()
         else:
-            raw_traces, selection_findings = call_with_deadline(
-                lambda: select_traces(trace_source.iter_traces(), selection), ingest_deadline
-            )
+            raw_traces, selection_findings = call_with_deadline(select_snapshot, ingest_deadline)
     except (SelectionError, TraceSourceError) as exc:
         details: dict[str, JsonPrimitive]
         if isinstance(exc, TraceSourceError):
@@ -250,27 +326,17 @@ def _run_pipeline(
             finding_message=f"{message} Selection stopped before replay.",
         )
 
+    if evidence is not None:
+        evidence.finish_selection()
     buckets, delta_failures, accounting = _bucket_by_cohort(
-        raw_traces, delta_fn=delta_fn, scorer_id=methodology.judge.scorer, run_deadline=run_deadline
+        raw_traces,
+        delta_fn=delta_fn,
+        scorer_id=methodology.judge.scorer,
+        run_deadline=run_deadline,
+        observations=evidence.observations if evidence is not None else None,
     )
-    cohort_results = tuple(
-        _cohort_result_from_bucket(b, policy=policy, floor=floor) for b in buckets
-    )
-    # Phase C: experiment_shape comes from the manifest (Phase A added
-    # it to RunManifest). compute_verdict branches its guard sequence
-    # and required-cohorts list on the shape — failure_rescue uses the
-    # full v0.1 guard chain; regression_check skips the failure-cohort
-    # guards and requires only the baseline cohort at the floor.
-    verdict = compute_verdict(
-        cohort_results,
-        floor,
-        policy,
-        experiment_shape=runtime.experiment_shape,
-        severe_counts={
-            bucket.name: sum(delta <= SEVERE_DELTA for delta in bucket.deltas)
-            for bucket in buckets
-            if bucket.name == "baseline"
-        },
+    verdict = _decide(
+        buckets, runtime.trust_floor, runtime.decision_policy, runtime.experiment_shape
     )
     recorded_tools = sum(
         any(span.kind.lower() == "tool" for span in trace.tool_spans) for trace in raw_traces
@@ -291,12 +357,6 @@ def _run_pipeline(
     verdict = replace(
         verdict, findings=[*verdict.findings, *selection_findings, *accounting, fidelity]
     )
-    endpoints = active_endpoints(policy, runtime.experiment_shape)
-    endpoint_names = [
-        f"{endpoint.cohort}.{endpoint.metric}.{endpoint.direction}" for endpoint in endpoints
-    ]
-    if any(endpoint.cohort == "baseline" for endpoint in endpoints):
-        endpoint_names.append("baseline.severe_regression")
     clustered = any(trace.cluster_key for trace in raw_traces)
     bootstrap = replace(
         methodology.bootstrap,
@@ -309,22 +369,11 @@ def _run_pipeline(
             else ("No cluster keys supplied. Inference assumes independent trace IDs.",)
         ),
     )
-    methodology = replace(
-        methodology,
-        bootstrap=bootstrap,
-        primary_endpoints=tuple(endpoint_names),
-        cohorts=tuple(dict.fromkeys(endpoint.cohort for endpoint in endpoints)),
-        multiplicity=MultiplicityDisclosure(
-            primary_endpoint_count=endpoint_count(endpoints),
-            correction="bonferroni",
-            reason="Exact one-sided rate bounds share a 5% error budget across declared endpoints.",
-        ),
-    )
     return project_to_report_v01(
         verdict,
         failures=delta_failures,
         cache_summary=cache_summary,
-        methodology=methodology,
+        methodology=replace(methodology, bootstrap=bootstrap),
         runtime=runtime,
     )
 
@@ -335,9 +384,10 @@ def _bucket_by_cohort(
     delta_fn: Callable[[RawTrace], float],
     scorer_id: str,
     run_deadline: Deadline | None = None,
+    observations: list[Observation] | None = None,
 ) -> tuple[tuple[_CohortBuckets, ...], list[FailureRecord], list[DecisionFinding]]:
     """Partition selected traces by outcome before computing counts and deltas."""
-    counts_by_cohort: dict[str, Counter[_OutcomeState]] = {}
+    counts_by_cohort: dict[str, Counter[ObservationState]] = {}
     deltas_by_cohort: dict[str, list[float]] = {}
     failure_ids_by_cohort: dict[str, list[str]] = {}
     failures: list[FailureRecord] = []
@@ -345,6 +395,18 @@ def _bucket_by_cohort(
         if run_deadline is not None:
             run_deadline.remaining()
         outcome = _evaluate_trace(rt, delta_fn, scorer_id, f"trace-{index}")
+        if observations is not None:
+            observations.append(
+                Observation(
+                    sequence=index,
+                    cohort=rt.cohort,
+                    state=outcome.state,
+                    delta=outcome.delta,
+                    failure_code=outcome.failure.code if outcome.failure is not None else None,
+                    recorded_tools=any(span.kind.lower() == "tool" for span in rt.tool_spans),
+                    recorded_context=rt.replay_context is not None,
+                )
+            )
         counts_by_cohort.setdefault(rt.cohort, Counter())[outcome.state] += 1
         if outcome.delta is not None:
             deltas_by_cohort.setdefault(rt.cohort, []).append(outcome.delta)
@@ -431,7 +493,7 @@ def _evaluate_trace(
             "cohort": trace.cohort,
             "exc_type": _safe_exception_type(type(exc).__name__),
         }
-        state: _OutcomeState = "stage_unknown"
+        state: ObservationState = "stage_unknown"
         code = "scorer_unavailable"
         message = "Trace evaluation raised an error before a valid score was available."
         if isinstance(exc, _ReplayStageError):

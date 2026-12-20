@@ -296,6 +296,35 @@ def delta_fn(rt: RawTrace) -> float:
 
 The same pattern works with `whatifd_langfuse.LangfuseTraceSource` instead of the stub: hand it a Langfuse `api` client (see [whatifd-langfuse README](../packages/whatifd-langfuse/README.md)).
 
+## Report bundles and offline verification
+
+Each `whatifd fork` run publishes a unique directory containing `report.json`,
+`report.md`, and `manifest.json`. The default parent is `reports/`. If you
+set an explicit output path, the bundle is created under that path's parent
+and the requested report is copied to the exact path. When both paths are
+given, the JSON path sets the bundle parent. Use the complete bundle to keep
+the Markdown manifest link intact.
+
+`--print-paths` includes the validated `bundle_dir` and the selected report
+paths. `whatifd verify-bundle <bundle-directory>` checks the report schema and
+the manifest's file digests. The digests detect file changes. Treat the
+unsigned manifest as trusted only when it comes from your evaluation job.
+
+To retain per-trace decision inputs, set the forensic reporting profile and
+acknowledgment in the config, then pass `--profile forensic`. Keep that
+bundle private. Verification reconstructs the cohort counts, threshold
+tests, and verdict from run-local observations without calling the source,
+runner, or scorer. The evidence contains numeric paired deltas and failure
+codes. Source records, prompts, judge rationales, and raw trace IDs stay
+out of the bundle. This verifies the decision given the recorded outcomes.
+Provider completeness, original payloads, and full executable environments
+require separate provenance.
+
+The report records the model identity returned by the scorer, the
+configured rubric fingerprint when available, and the effective cache
+mode. Persistent scorer caching is currently off in `fork`. Explicit
+requests for another cache mode appear in the report's limitations.
+
 ## Reading the verdict
 
 `report.verdict_state` is a closed string literal:

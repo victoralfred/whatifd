@@ -52,8 +52,8 @@ NOT as a runtime crash that bypasses cardinal #1.
 from __future__ import annotations
 
 import contextlib
+from dataclasses import replace
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Annotated
 
 import typer
@@ -150,10 +150,8 @@ def fork(
         typer.Option(
             "--output-json",
             help=(
-                "Write the ReportV01 JSON to this exact path instead of the "
-                "dated default (./reports/whatifd-fork-<date>.json). Parent "
-                "dirs are created. Lets CI control the destination so it never "
-                "has to discover the path (#93)."
+                "Also write the verified JSON report to this exact path. "
+                "Parent directories are created."
             ),
         ),
     ] = None,
@@ -161,10 +159,7 @@ def fork(
         Path | None,
         typer.Option(
             "--output-md",
-            help=(
-                "Write the Markdown report to this exact path instead of the "
-                "dated default (./reports/whatifd-fork-<date>.md)."
-            ),
+            help=("Also write the verified Markdown report to this exact path."),
         ),
     ] = None,
     print_paths: Annotated[
@@ -173,7 +168,7 @@ def fork(
             "--print-paths",
             help=(
                 "After writing, emit ONLY a JSON object "
-                "{report_json, report_md, verdict} to stdout (the verdict "
+                "{bundle_dir, report_json, report_md, verdict} to stdout (the verdict "
                 "still drives the exit code). Lets CI capture the written "
                 "paths + verdict without parsing the human summary."
             ),
@@ -223,18 +218,6 @@ def fork(
     raise typer.Exit(code=exit_code)
 
 
-def _write_private_report(path: Path, data: bytes) -> None:
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
-        temp = Path(handle.name)
-        try:
-            handle.write(data)
-            handle.close()
-            temp.replace(path)
-        finally:
-            temp.unlink(missing_ok=True)
-
-
 def _compute_config_hash(cfg: WhatifConfig) -> str:
     """Compute a deterministic sha256 over the validated config.
 
@@ -280,70 +263,17 @@ def _run_fork_pipeline(
     print_paths: bool = False,
     require_isolated_runner: bool = False,
 ) -> int:
-    """Execute the fork pipeline (replay → score → decision →
-    render) and return the appropriate exit code.
-
-    Phase 10.4 wiring. The signature is the same load-bearing
-    contract surface (cfg, proof) → int the dispatcher always
-    declared; the body now actually does the work:
-
-    1. Build the trace source from `cfg.source` (Phase 10.1
-       factory).
-    2. Build the scorer from `cfg.scorer` (Phase 10.1 factory).
-    3. Load the runner from `cfg.target.runner` (Phase 10.2
-       loader).
-    4. Build the per-trace `delta_fn` closure threading runner
-       + scorer through the replay kernel (Phase 10.3).
-    5. Build a `RunManifest` from cfg + runtime info.
-    6. Call `run_pipeline(...)` → `ReportV01`.
-    7. Run the cardinal-#5 graph walk
-       `assert_no_unredacted_sensitive(report)` BEFORE serialization
-       (cascade-catalog entry "Artifact-write call-site sequencing
-       for graph walk").
-    8. Serialize JSON + render Markdown to the configured
-       `cfg.reporting.*_path` outputs.
-    9. Return the exit code derived from `report.verdict_state`.
-
-    ## Cardinal alignment in this body
-
-    - **#1 failures-as-data:** every adapter / loader exception is
-      caught and converted to a setup-failure stderr + exit 2. No
-      stack traces leak.
-    - **#2 trust floor:** `run_pipeline` enforces the floor; this
-      dispatcher does NOT bypass it. The witness-token threading
-      lives inside `compute_verdict` — exit 2 surfaces here
-      whenever `verdict_state == "inconclusive"`.
-    - **#5 Sensitive at boundary:** `assert_no_unredacted_sensitive`
-      runs BEFORE `encode_report_v01` so an unwrapped Sensitive
-      anywhere in the report tree fails loud at the graph walk
-      (the structural defense), not silently at the encoder fallback.
-    - **#7 two-affirmation:** the witness-token guard below is
-      executable enforcement; it survives `python -O`.
-    """
+    """Evaluate the resolved run and publish a validated report bundle."""
     if not isinstance(proof, TwoAffirmationProof):
         raise TypeError(
             "_run_fork_pipeline must receive a TwoAffirmationProof "
             "from assert_two_affirmation; bypassing the witness "
             "violates cardinal #7."
         )
-    # v0.1 redaction discipline: ALL reports go through the same
-    # `Sensitive[T]` + graph-walk + encoder-reject path regardless
-    # of `proof.forensic_active`, so the witness is consumed as
-    # presence-evidence (the isinstance guard above) rather than as
-    # a redaction-profile selector. The forensic-bundle dispatch
-    # that WOULD read `proof.forensic_active` is v0.2 work — see
-    # cascade-catalog "Forensic profile bundle emission". Marking
-    # the unused-binding here so a future contributor doesn't
-    # mistake the silent discard for a missed wiring.
-    _ = proof.forensic_active  # consumed as presence-evidence; bundle path is v0.2
-
-    # Lazy imports keep the module-load cost of `import whatifd.cli`
-    # bounded (typer / cli surface). Adapter factory + run_pipeline +
-    # render are heavier; importing them here also preserves the
-    # cardinal-enforced lazy-load contract for adapter packages.
     import datetime
     import platform
     import sys
+    from time import monotonic
 
     from whatifd import __version__ as _whatif_version
     from whatifd.adapters import AdapterFactoryError, build_scorer, build_trace_source
@@ -352,21 +282,39 @@ def _run_fork_pipeline(
     from whatifd.deadlines import Deadline, DeadlineExceededError, call_with_deadline
     from whatifd.exec_runner import RunnerCleanupError
     from whatifd.pipeline import run_pipeline, runner_cleanup_failure_report
-    from whatifd.render.markdown import render_full_report
+    from whatifd.report.bundle import BundleError, publish_bundle, validate_output_paths
+    from whatifd.report.evidence import EvidenceCapture
+    from whatifd.report.run_provenance import (
+        JudgeObservations,
+        dependency_versions,
+        judge_disclosure,
+        runner_build,
+    )
     from whatifd.runner_loader import RunnerLoadError, load_runner
-    from whatifd.serialization import assert_no_unredacted_sensitive, encode_report_v01
+    from whatifd.serialization import canonical_json_bytes
     from whatifd.types.manifest import EnvironmentFingerprint, RunManifest
     from whatifd.types.policy import DecisionPolicy, TrustFloor
     from whatifd.types.primitives import DecimalString
+    from whatifd.types.sensitive import UnredactedSensitiveError
     from whatifd.types.statistical import (
         BootstrapMethodDisclosure,
         EffectSizeDisclosure,
-        JudgeMethodDisclosure,
         MethodologyDisclosure,
         MultiplicityDisclosure,
     )
 
     started_at = datetime.datetime.now(datetime.UTC)
+    started_clock = monotonic()
+    evidence = EvidenceCapture(retain_observations=proof.forensic_active)
+    judge_observations = JudgeObservations()
+    try:
+        validate_output_paths(output_json, output_md)
+    except BundleError as exc:
+        typer.echo(f"whatifd: {exc}", err=True)
+        return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
+    except (OSError, RuntimeError):
+        typer.echo("whatifd: failed to validate report output paths.", err=True)
+        return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
     run_deadline = Deadline.after("run", cfg.timeouts.run_seconds)
     if require_isolated_runner and not cfg.target.runner.startswith("oci:"):
         typer.echo("whatifd: setup failure: target.runner must use oci: isolation.", err=True)
@@ -375,8 +323,14 @@ def _run_fork_pipeline(
         trace_source = call_with_deadline(lambda: build_trace_source(cfg.source), run_deadline)
         scorer = call_with_deadline(lambda: build_scorer(cfg.scorer), run_deadline)
         scorer_metadata = call_with_deadline(scorer.adapter_metadata, run_deadline)
+        source_metadata = call_with_deadline(trace_source.adapter_metadata, run_deadline)
         loaded_runner = call_with_deadline(
             lambda: load_runner(cfg.target.runner, require_isolation=require_isolated_runner),
+            run_deadline,
+        )
+        build = call_with_deadline(lambda: runner_build(loaded_runner), run_deadline)
+        dependencies = call_with_deadline(
+            lambda: dependency_versions(source_metadata.adapter_id, scorer_metadata.adapter_id),
             run_deadline,
         )
     except DeadlineExceededError:
@@ -400,6 +354,7 @@ def _run_fork_pipeline(
         replay_timeout_seconds=cfg.timeouts.replay_seconds,
         score_timeout_seconds=cfg.timeouts.score_seconds,
         run_deadline=run_deadline,
+        judge_observations=judge_observations,
     )
 
     # v0.1 floor + policy come from `cfg.decision`; the cli-pipeline
@@ -414,17 +369,7 @@ def _run_fork_pipeline(
         practical_delta_epsilon=cfg.decision.practical_delta_epsilon,
     )
 
-    # MethodologyDisclosure: Phase E.2 flipped this to declare the
-    # real `paired_percentile_bootstrap` method. Cardinal #10
-    # (statistical claims match the design): every bootstrap
-    # parameter the disclosure carries (seed, resamples, ci_level)
-    # MUST echo what the pipeline actually ran. Importing all three
-    # from `whatifd.pipeline` instead of duplicating literals
-    # eliminates the silent-drift class — a future change to any
-    # parameter updates both sites at once. Cluster-paired bootstrap
-    # (where resamples respect cluster boundaries like session_id)
-    # is the v0.3 surface; the schema enum already distinguishes
-    # `cluster_paired_percentile_bootstrap`.
+    judge, limitations = judge_disclosure(cfg.scorer, scorer_metadata)
     methodology = MethodologyDisclosure(
         unit_of_analysis="paired_trace_delta",
         primary_metric="faithfulness",
@@ -447,50 +392,8 @@ def _run_fork_pipeline(
             correction="none",
             reason="single primary metric per cohort; no correction applied",
         ),
-        # JudgeMethodDisclosure: v0.1 dispatcher fills what it can
-        # from the live scorer's `adapter_metadata()` (adapter_id,
-        # package_version, sdk_version). The prompt/rubric hashes
-        # need a representative ScoreCase to compute via
-        # `scorer.cache_key_components(case)`, which the dispatcher
-        # does NOT have at this point in the flow (scoring happens
-        # downstream inside `delta_fn`). Rather than emit zero-bytes
-        # that look like real hashes (a misleading methodology
-        # disclosure — cardinal #10), tag the placeholders with a
-        # human-readable sentinel so a reviewer reading the report
-        # immediately sees v0.1 hasn't yet projected the actual
-        # rubric/prompt provenance.
-        # TODO(Phase 11): widen `run_pipeline` to accept the scorer
-        # directly so the methodology disclosure can include the
-        # first-trace rubric+prompt hashes; cascade-catalog entry
-        # "Phase 11: scorer projection through run_pipeline".
-        judge=JudgeMethodDisclosure(
-            scorer=scorer_metadata.adapter_id,
-            scorer_version=scorer_metadata.package_version,
-            judge_provider=cfg.scorer.adapter,
-            judge_model=cfg.scorer.adapter,
-            judge_model_version=scorer_metadata.sdk_version,
-            rendered_prompt_hash="v01-cli-placeholder-no-scorecase",
-            rubric_hash="v01-cli-placeholder-no-scorecase",
-            scorer_cache_enabled=cfg.scorer.cache_mode != "off",
-            scorer_cache_mode=cfg.scorer.cache_mode if cfg.scorer.cache_mode != "auto" else "off",
-            # v0.1 dispatcher does NOT yet wire the scorer cache
-            # subsystem into the pipeline (cache_summary above is
-            # mode="off" with hits=0/misses=0; documented Phase 10.5
-            # work). Hits/misses are 0 by reality, not by
-            # placeholder. `reproducibility_addressed` follows the
-            # actual cache state — claiming True when the cache is
-            # off would be cardinal-#10 untruthful methodology
-            # disclosure (the doctrine bot caught this on PR #70).
-            # When the cache wires in, the dispatcher will set this
-            # to `cfg.scorer.cache_mode != "off"` truthfully.
-            scorer_cache_hits=0,
-            scorer_cache_misses=0,
-            reproducibility_addressed=False,
-            reliability_measured=False,
-            validity_measured=False,
-            calibration_measured=False,
-            bias_audit_measured=False,
-        ),
+        judge=judge,
+        limitations=limitations,
         effect_size=EffectSizeDisclosure(
             practical_delta=DecimalString(f"{cfg.decision.practical_delta_epsilon:.3f}"),
             practical_delta_source="policy",
@@ -529,8 +432,8 @@ def _run_fork_pipeline(
     runtime = RunManifest(
         experiment_id="whatifd-fork",
         started_at=started_at.isoformat(),
-        finished_at=datetime.datetime.now(datetime.UTC).isoformat(),
-        duration_ms=int((datetime.datetime.now(datetime.UTC) - started_at).total_seconds() * 1000),
+        finished_at=started_at.isoformat(),
+        duration_ms=0,
         whatif_version=_whatif_version,
         # config_hash is `x-deterministic: true` in the schema —
         # consumers expect a real hex sha256. Emitting "0"*64 (a
@@ -542,16 +445,21 @@ def _run_fork_pipeline(
         # serialization layer keeps the import surface clean.
         config_hash=_compute_config_hash(cfg),
         selection_seed=cfg.selection.seed,
-        source=cfg.source.adapter,
-        target=loaded_runner.reference.partition(":")[0],
+        source=source_metadata.adapter_id,
+        target=build.kind,
         trust_floor=floor,
         decision_policy=policy,
         environment=EnvironmentFingerprint(
             python=platform.python_version(),
             platform=sys.platform,
             whatif_version=_whatif_version,
+            dependencies=dependencies,
         ),
         experiment_shape=cfg.experiment_shape,
+        redaction={
+            "profile": cfg.reporting.profile,
+            "per_trace_evidence": proof.forensic_active,
+        },
     )
 
     try:
@@ -567,10 +475,12 @@ def _run_fork_pipeline(
                 selection=cfg.selection,
                 ingest_timeout_seconds=cfg.timeouts.ingest_seconds,
                 run_deadline=run_deadline,
+                evidence=evidence,
             )
         finally:
             _close_runner(loaded_runner.callable_)
     except RunnerCleanupError:
+        evidence.evaluation_complete = False
         report = runner_cleanup_failure_report(
             runtime=runtime, methodology=methodology, cache_summary=cache_summary
         )
@@ -580,62 +490,53 @@ def _run_fork_pipeline(
         )
         return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
 
-    # Cardinal #5 structural defense: walk the report tree before
-    # serialization. The encoder's reject-unwrapped-Sensitive in
-    # `default()` is the last-line fallback; the graph walk is the
-    # primary defense. Cascade-catalog entry "Artifact-write
-    # call-site sequencing for graph walk" pins this ordering.
+    report = replace(
+        report,
+        runtime=replace(
+            report.runtime,
+            finished_at=datetime.datetime.now(datetime.UTC).isoformat(),
+            duration_ms=int((monotonic() - started_clock) * 1000),
+        ),
+        methodology=replace(report.methodology, judge=judge_observations.apply_to(judge)),
+    )
     try:
-        assert_no_unredacted_sensitive(report)
-    except Exception:
+        published = publish_bundle(
+            report,
+            runner=build,
+            source_adapter_version=source_metadata.package_version,
+            source_sdk_version=source_metadata.sdk_version,
+            requested_scorer_cache_mode=cfg.scorer.cache_mode,
+            snapshot_commitment=evidence.snapshot_commitment,
+            evidence=evidence.to_file(),
+            output_json=output_json,
+            output_md=output_md,
+        )
+    except BundleError as exc:
+        typer.echo(f"whatifd: {exc}", err=True)
+        return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
+    except UnredactedSensitiveError:
         typer.echo(
-            "whatifd: report privacy validation failed. Artifacts were not written.",
-            err=True,
+            "whatifd: report privacy validation failed. Artifacts were not written.", err=True
         )
         return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
-
-    # JSON + Markdown artifacts. Cardinal #1: filesystem failures
-    # (PermissionError, OSError(ENOSPC), IsADirectoryError, etc.)
-    # MUST NOT leak as raw stack traces — the dispatcher's docstring
-    # promises every expected failure surfaces as a structured
-    # operator-readable message + setup-failure exit code. Without
-    # this catch, a read-only ./reports directory crashes the CLI
-    # with a Python traceback past the cardinal-#1 boundary.
-    # Destinations: each of --output-json / --output-md independently
-    # overrides its dated default (#93), so CI can pin exact paths and skip
-    # discovery. Parents of BOTH are created (they may differ).
-    _date = started_at.strftime("%Y-%m-%d")
-    report_json_path = output_json or Path(f"./reports/whatifd-fork-{_date}.json")
-    report_md_path = output_md or Path(f"./reports/whatifd-fork-{_date}.md")
-    try:
-        _write_private_report(report_json_path, encode_report_v01(report))
-        _write_private_report(report_md_path, render_full_report(report).encode("utf-8"))
-    except OSError as exc:
+    except (OSError, ValueError, TypeError) as exc:
         typer.echo(
             f"whatifd: failed to write report artifacts ({type(exc).__name__}). "
-            "Check directory permissions and "
-            "available disk space.",
+            "Check output paths and disk space.",
             err=True,
         )
         return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
 
     if print_paths:
-        # Machine-readable surface (#93): ONLY this JSON object on stdout, so
-        # CI can `jq` it without parsing the human summary. Built via the
-        # canonical encoder (not json.dumps — banned outside serialization);
-        # keys are sorted + ASCII, so the line is deterministic. The verdict
-        # still drives the exit code below; it's mirrored here for callers
-        # that branch on a captured value rather than `$?`.
-        from whatifd.serialization import canonical_json_bytes
-
         paths_payload = {
-            "report_json": str(report_json_path),
-            "report_md": str(report_md_path),
+            "bundle_dir": str(published.directory),
+            "report_json": str(published.report_json),
+            "report_md": str(published.report_md),
             "verdict": report.verdict_state,
         }
         typer.echo(canonical_json_bytes(paths_payload).decode("ascii"))
     else:
-        typer.echo(f"whatifd: report written to {report_md_path} (+ {report_json_path})")
+        typer.echo(f"whatifd: report written to {published.report_md} (+ {published.report_json})")
 
     # Exit code from verdict_state.
     if report.verdict_state == "ship":
@@ -648,6 +549,26 @@ def _run_fork_pipeline(
 # ---------------------------------------------------------------------------
 # Subcommands (Phase 8.3 / 8.4 / 8.5 — fully implemented)
 # ---------------------------------------------------------------------------
+
+
+@app.command("verify-bundle")
+def verify_report_bundle(
+    directory: Annotated[Path, typer.Argument(help="Local directory containing manifest.json.")],
+    expected_verdict: Annotated[
+        str | None, typer.Option("--expected-verdict", help="Require this report verdict.")
+    ] = None,
+) -> None:
+    """Verify local artifact integrity and replay the decision from retained evidence."""
+    from whatifd.report.bundle import BundleError, verify_bundle
+
+    try:
+        manifest = verify_bundle(directory)
+        if expected_verdict is not None and manifest.verdict != expected_verdict:
+            raise BundleError("The bundle verdict does not match the caller's expected verdict.")
+    except BundleError as exc:
+        typer.echo(f"whatifd: {exc}", err=True)
+        raise typer.Exit(code=EXIT_INCONCLUSIVE_OR_SETUP_FAILURE) from None
+    typer.echo(f"whatifd: verified bundle ({manifest.verdict}).")
 
 
 cache_app = typer.Typer(help="Cache management subcommands.")

@@ -53,6 +53,9 @@ outputs:
   report-md:
     description: Path to the emitted Markdown verdict file (relative to repo root).
     value: ${{ steps.fork.outputs.report_md }}
+  bundle-dir:
+    description: Path to the validated report bundle containing both reports and the manifest.
+    value: ${{ steps.fork.outputs.bundle_dir }}
 
 runs:
   using: composite
@@ -63,7 +66,7 @@ runs:
     #
     # Path discovery is no longer a fragile glob+mtime scan: `whatifd fork
     # --print-paths` (#93) emits a single JSON object
-    # {report_json, report_md, verdict} on stdout, so the Action reads the
+    # {bundle_dir, report_json, report_md, verdict} on stdout, so the Action reads the
     # exact written paths directly. On a setup failure the CLI exits before
     # writing a report and emits no JSON — report_json/report_md stay empty,
     # which the comment step's guard handles.
@@ -104,15 +107,33 @@ runs:
         paths_line="$(printf '%s\n' "$fork_stdout" | grep -E '^[[:space:]]*\{' | tail -n 1)"
         report_json=""
         report_md=""
+        bundle_dir=""
         if [[ -n "$paths_line" ]]; then
           report_json="$(printf '%s' "$paths_line" | jq -r '.report_json // empty')"
           report_md="$(printf '%s' "$paths_line" | jq -r '.report_md // empty')"
+          bundle_dir="$(printf '%s' "$paths_line" | jq -r '.bundle_dir // empty')"
+          if [[ ! "$bundle_dir" =~ ^reports/whatifd-fork-[a-f0-9]{32}$ ||
+                "$report_json" != "$bundle_dir/report.json" ||
+                "$report_md" != "$bundle_dir/report.md" ]] ||
+             ! whatifd verify-bundle --expected-verdict "$verdict" -- "$bundle_dir" >/dev/null; then
+            echo "::error::whatifd did not publish a valid report bundle."
+            exit_code=2
+            verdict="inconclusive"
+            report_json=""
+            report_md=""
+            bundle_dir=""
+          fi
+        elif [[ "$exit_code" != 2 ]]; then
+          echo "::error::whatifd did not publish a report bundle for its reported verdict."
+          exit_code=2
+          verdict="inconclusive"
         fi
 
         echo "exit_code=$exit_code" >> "$GITHUB_OUTPUT"
         echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
         echo "report_json=$report_json" >> "$GITHUB_OUTPUT"
         echo "report_md=$report_md" >> "$GITHUB_OUTPUT"
+        echo "bundle_dir=$bundle_dir" >> "$GITHUB_OUTPUT"
 
         # Status annotation. Ship => notice; Don't Ship + Inconclusive both
         # block the workflow under fail-on-dont-ship=true, so both surface as

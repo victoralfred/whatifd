@@ -308,7 +308,7 @@
         },
         "details": {
           "additionalProperties": {
-            "oneOf": [
+            "anyOf": [
               {
                 "type": "string"
               },
@@ -505,7 +505,7 @@
         },
         "details": {
           "additionalProperties": {
-            "oneOf": [
+            "anyOf": [
               {
                 "type": "string"
               },
@@ -579,7 +579,7 @@
       "additionalProperties": false,
       "properties": {
         "observed": {
-          "oneOf": [
+          "anyOf": [
             {
               "type": "number"
             },
@@ -601,7 +601,7 @@
           ]
         },
         "threshold": {
-          "oneOf": [
+          "anyOf": [
             {
               "type": "number"
             },
@@ -820,7 +820,7 @@
       "additionalProperties": false,
       "properties": {
         "observed": {
-          "oneOf": [
+          "anyOf": [
             {
               "type": "integer"
             },
@@ -836,7 +836,7 @@
           "type": "string"
         },
         "threshold": {
-          "oneOf": [
+          "anyOf": [
             {
               "type": "integer"
             },

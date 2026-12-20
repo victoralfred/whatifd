@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, TypeAlias
+from typing import Any, NoReturn, TypeAlias
 
 # Defined locally (not re-exported from `whatifd.report.migrate`) to
 # avoid a circular import: `serialization` is initialized eagerly via
@@ -41,13 +41,23 @@ def load_report_json(path: Path) -> RawReport:
     escape unwrapped.
     """
     try:
-        text = path.read_text(encoding="utf-8")
+        return decode_report_json(path.read_bytes(), label=str(path))
     except OSError as exc:
         raise ReportLoadError(f"cannot read {path}: {exc}") from exc
+
+
+def decode_report_json(data: bytes, *, label: str = "report") -> RawReport:
+    """Decode the exact bytes that an artifact verifier has hashed."""
     try:
-        data = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ReportLoadError(f"cannot parse {path} as JSON: {exc}") from exc
-    if not isinstance(data, dict):
-        raise ReportLoadError(f"{path}: report must be a JSON object, got {type(data).__name__}")
-    return data
+        decoded = json.loads(data.decode("utf-8"), parse_constant=_reject_constant)
+    except (ValueError, RecursionError) as exc:
+        raise ReportLoadError(f"cannot parse {label} as JSON: {exc}") from exc
+    if not isinstance(decoded, dict):
+        raise ReportLoadError(
+            f"{label}: report must be a JSON object, got {type(decoded).__name__}"
+        )
+    return decoded
+
+
+def _reject_constant(token: str) -> NoReturn:
+    raise ValueError(f"{token} is not a JSON number.")

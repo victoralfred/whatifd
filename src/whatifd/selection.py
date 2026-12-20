@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import random
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 
 from whatifd.adapters.protocols import RawTrace
 from whatifd.config import SelectionConfig
@@ -81,7 +81,10 @@ def _trace_signature(trace: RawTrace) -> bytes:
 
 
 def select_traces(
-    traces: Iterator[RawTrace], config: SelectionConfig | None
+    traces: Iterator[RawTrace],
+    config: SelectionConfig | None,
+    *,
+    observe_source: Callable[[str, bytes], None] | None = None,
 ) -> tuple[list[RawTrace], list[DecisionFinding]]:
     """Keep the first matching failures and a seeded sample of matching baselines.
 
@@ -125,6 +128,8 @@ def select_traces(
                     "A source row has no stable trace ID.",
                     {"row": scanned},
                 )
+            if observe_source is not None:
+                observe_source(trace.trace_id, signature)
             previous = seen.get(trace.trace_id)
             if previous is not None:
                 duplicate_rows += 1

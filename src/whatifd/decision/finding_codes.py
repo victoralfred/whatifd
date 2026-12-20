@@ -255,6 +255,13 @@ _REGISTRY_BUILDER: dict[str, FindingCodeSpec] = {
         derived_from_failures_expectation="always",
         description="The run stopped before replay because sampling a partial snapshot is unsafe.",
     ),
+    "source_snapshot_unavailable": FindingCodeSpec(
+        severity="blocks_all",
+        message_template="source snapshot unavailable ({reason})",
+        required_details=("reason",),
+        derived_from_failures_expectation="always",
+        description="Replay requires a complete and valid provider snapshot.",
+    ),
     "cache_corruption_detected": FindingCodeSpec(
         severity="blocks_all",
         message_template="cache corruption detected at {cache_path}; verdict cannot be trusted",

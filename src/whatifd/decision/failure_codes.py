@@ -62,6 +62,13 @@ class FailureCodeSpec:
 
 _REGISTRY_BUILDER: dict[str, FailureCodeSpec] = {
     # ----- ingest stage ---------------------------------------------------
+    "source_snapshot_unavailable": FailureCodeSpec(
+        stage="ingest",
+        default_scope="run",
+        required_details=("reason",),
+        retryable_default=False,
+        description="The provider snapshot could not be collected safely before replay.",
+    ),
     "trace_schema_mismatch": FailureCodeSpec(
         stage="ingest",
         default_scope="trace",

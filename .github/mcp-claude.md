@@ -45,12 +45,6 @@ the PR checker is a doctrine-aligned tool reviewing a doctrine-aligned project.
 - The wrapper script `./.mcp/run_pr_check_claude.sh` fetches both PR metadata
   (`gh pr view --json title,body,...`) AND the diff (`gh pr diff`), and
   passes both to `tools/pr_checker.py`.
-- Both the wrapper and GitHub workflow fetch the pinned PR commit without
-  checking it out. Claude can search tracked source and read bounded excerpts
-  from the PR head and base, including definitions and tests outside the diff.
-- A Claude blocker needs a reference to an actual head excerpt. If no blocker
-  has one, the verdict is Inconclusive. Direct checker invocations can enable
-  source lookup with `--head-revision` and `--base-revision`.
 - The system prompt in `tools/pr_checker.py` explicitly enumerates the ten
   cardinal rules from `.claude/skills/whatifd-design/SKILL.md`. When a cardinal
   rule changes, update the prompt in lockstep.

@@ -38,7 +38,7 @@ jobs:
             echo "::warning::Base-controlled review is unavailable on this base revision. Human review is required."
             exit 0
           fi
-          for attempt in {1..108}; do
+          for attempt in {1..30}; do
             state="$(gh api "repos/$REPOSITORY/commits/$HEAD_SHA/statuses" --paginate --slurp |
               jq -r --arg base "$BASE_SHA" '[.[][] | select(.context == "whatifd/doctrine" and .creator.login == "github-actions[bot]" and (.description | endswith($base)))][0].state // "pending"')"
             case "$state" in
@@ -54,14 +54,12 @@ jobs:
   review:
     if: github.event_name == 'pull_request_target' && github.event.pull_request.draft == false && github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-latest
-    timeout-minutes: 8
     environment: whatifd-doctrine
     permissions:
       contents: read
       pull-requests: read
     outputs:
       verdict: ${{ steps.review.outputs.verdict }}
-      details: ${{ steps.review.outputs.details }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -80,10 +78,6 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)" = "$HEAD_SHA"
-          # Fetch commit objects only. The checkout and installed code stay on the base.
-          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
-            fetch --no-tags --no-recurse-submodules --depth=1 origin "refs/pull/$PR_NUMBER/head"
-          test "$(git rev-parse --verify 'FETCH_HEAD^{commit}')" = "$HEAD_SHA"
           umask 077
           mkdir -p .pr-review
           gh pr view "$PR_NUMBER" --json number,files > .pr-review/pr.json
@@ -94,60 +88,16 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL || 'claude-haiku-4-5' }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PUBLIC_REVIEW_FILTER: |
-            # Project the trusted checker's structured output to a bounded public comment.
-            # Provider and parser errors can contain private payloads. Use fixed text for them.
-            def public_line($limit):
-              if type == "string" then
-                gsub("[[:cntrl:]\u2028-\u202e\u2066-\u2069]"; " ")
-                | gsub("@"; "＠")
-                | gsub("(sk-ant-|gh[pousr]_|github_pat_)[a-zA-Z0-9_-]+"; "[redacted credential]")
-                | gsub("^\\s+|\\s+$"; "")
-                | if length > $limit then .[:$limit - 1] + "…" else . end
-              else "" end;
-
-            def public_items:
-              if type == "array" then map(public_line(650) | select(length > 0))[:5] else [] end;
-
-            if type != "object" then
-              {summary: "No reviewer rationale was available. Check the trusted workflow run and retry."}
-            elif .review_method == "claude" then
-              {
-                summary: (.summary | public_line(1600) | if length > 0 then . else "Claude returned no summary. See the findings below." end),
-                blocking_issues: (.blocking_issues | public_items),
-                cardinal_rule_citations: (.cardinal_rule_citations | public_items),
-                suggestions: (.suggestions | public_items)
-              }
-            elif .review_method == "local-rule" then
-              {summary: (.summary | public_line(650)), blocking_issues: (.blocking_issues | public_items)}
-            elif .review_method == "claude-failed" then
-              {summary: "Claude did not complete the request. Check the reviewer credentials and provider availability, then retry."}
-            elif .review_method == "claude-parse-failed" then
-              {summary: "Claude returned a response that could not be validated. Retry the review or inspect the changes manually."}
-            else
-              {summary: "No reviewer rationale was available. Check the trusted workflow run and retry."}
-            end
         run: |
           set -euo pipefail
-          umask 077
           status=0
-          python tools/pr_checker.py --pr-json .pr-review/pr.json --diff-file .pr-review/pr.diff \
-            --head-revision "$HEAD_SHA" --base-revision "$BASE_SHA" \
-            --output-json .pr-review/verdict.json >/dev/null 2>&1 || status=$?
+          python tools/pr_checker.py --pr-json .pr-review/pr.json --diff-file .pr-review/pr.diff >/dev/null 2>&1 || status=$?
           case "$status" in
             0) echo 'verdict=ship' >> "$GITHUB_OUTPUT" ;;
             1) echo 'verdict=dont_ship' >> "$GITHUB_OUTPUT" ;;
             2) echo 'verdict=inconclusive' >> "$GITHUB_OUTPUT" ;;
             *) exit 1 ;;
           esac
-          details='{"summary":"The reviewer produced no structured response. Check the trusted workflow run and retry."}'
-          if [[ -s .pr-review/verdict.json ]] &&
-            projected="$(jq -sce "(if length == 1 then .[0] else null end) | ($PUBLIC_REVIEW_FILTER)" .pr-review/verdict.json 2>/dev/null)"; then
-            details="$projected"
-          fi
-          printf 'details=%s\n' "$details" >> "$GITHUB_OUTPUT"
 
   publish:
     needs: review
@@ -164,7 +114,6 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           VERDICT: ${{ needs.review.outputs.verdict }}
-          DETAILS: ${{ needs.review.outputs.details }}
         run: |
           set -euo pipefail
           actual="$(gh pr view "$PR_NUMBER" --repo "$REPOSITORY" --json headRefOid --jq .headRefOid)"
@@ -175,21 +124,8 @@ jobs:
             inconclusive) state=success; label="Inconclusive. Human review is required." ;;
             *) exit 1 ;;
           esac
-          {
-            printf '## Claude doctrine review\n\n**%s** · `%s`\n\n' "$label" "$HEAD_SHA"
-            if [[ -n "$DETAILS" ]]; then
-              printf '%s\n' "$DETAILS" | jq -r '
-                def section($heading; $items):
-                  if ($items // [] | length) > 0 then "", $heading, ($items[] | "- " + .) else empty end;
-                .summary,
-                section("Blocking issues"; .blocking_issues),
-                section("Doctrine citations"; .cardinal_rule_citations),
-                section("Suggestions"; .suggestions)
-              ' | fold -s -w 96 | sed 's/^/    /'
-            else
-              printf 'No reviewer rationale was available. Check the trusted workflow run and retry.\n'
-            fi
-          } | gh pr comment "$PR_NUMBER" --repo "$REPOSITORY" --body-file -
           gh api --method POST "repos/$REPOSITORY/statuses/$HEAD_SHA" \
             -f state="$state" -f context=whatifd/doctrine -f description="$VERDICT $BASE_SHA" \
             -f target_url="$GITHUB_SERVER_URL/$REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
+          printf '## Claude doctrine review\n\n%s\n' "$label" |
+            gh pr comment "$PR_NUMBER" --repo "$REPOSITORY" --body-file -

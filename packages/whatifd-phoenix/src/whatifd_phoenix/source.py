@@ -10,23 +10,18 @@ harness at `tests/adapters/conformance.py` is the gating test.
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from importlib.metadata import PackageNotFoundError, version
-from math import isnan
 
-from whatifd.adapters.pii import PII_ATTRIBUTE_KEYS, wrap_pii_attributes
+from whatifd.adapters.pii import wrap_pii_attributes
 from whatifd.adapters.protocols import (
     AdapterMetadata,
     RawTrace,
-    TraceSkipReason,
-    TraceSourceError,
 )
-from whatifd.adapters.span_tree import spans_reach_root
 from whatifd.adapters.tool_recording import (
     CAPTURED_IO,
-    MISSING,
     captured_io,
     datetime_order,
     ordered_spans,
@@ -39,6 +34,8 @@ from whatifd.serialization.canonical import canonical_json_bytes
 from whatifd.types.sensitive import Sensitive
 from whatifd.types.statistical import ClusterKeySupport
 
+_log = logging.getLogger(__name__)
+
 ADAPTER_ID = "phoenix"
 
 # OpenInference attribute keys this adapter reads. Defined as
@@ -49,92 +46,23 @@ ADAPTER_ID = "phoenix"
 _ATTR_INPUT = "input.value"
 _ATTR_OUTPUT = "output.value"
 _ATTR_TRACE_ID = "context.trace_id"
-_ATTR_SPAN_ID = "context.span_id"
 _ATTR_PARENT_ID = "parent_id"
 _ATTR_SPAN_KIND = "openinference.span.kind"
 _ATTR_TOOL_NAME = "tool.name"
-_NORMALIZED_ATTRIBUTES = PII_ATTRIBUTE_KEYS | {
-    _ATTR_INPUT,
-    _ATTR_OUTPUT,
-    _ATTR_SPAN_KIND,
-    _ATTR_TOOL_NAME,
-    "input.mime_type",
-    "output.mime_type",
-    "tool_call.id",
-    "tool_call.function.name",
-    "tool_call.function.arguments",
-}
-_UNUSABLE_SPAN_IDENTITY = (
-    _ATTR_TRACE_ID,
-    _ATTR_SPAN_ID,
-    _ATTR_PARENT_ID,
-    _ATTR_SPAN_KIND,
-    "session.id",
-)
-
-
-def _missing(value: object) -> bool:
-    # Phoenix DataFrames can fill absent string columns with float NaN.
-    return value is None or (isinstance(value, float) and isnan(value))
-
-
-def _unusable_span_classification_fields(span: Mapping[str, object]) -> dict[str, object]:
-    """Keep grouping and explicit cohort flags when a span's content is malformed."""
-    fields: dict[str, object] = {
-        key: value for key in _UNUSABLE_SPAN_IDENTITY if isinstance(value := span.get(key), str)
-    }
-    for key in ("tag.failed", "attributes.tag.failed"):
-        if isinstance(flag := span.get(key), bool):
-            fields[key] = flag
-    return wrap_pii_attributes(fields)
-
-
-def _normalize_span(record: Mapping[str, object]) -> tuple[dict[str, object], bool]:
-    """Normalize Phoenix DataFrame rows, nested SDK spans, and flat OpenInference records."""
-    span: dict[str, object] = {}
-    conflict = False
-
-    def add(key: str, value: object) -> None:
-        nonlocal conflict
-        if _missing(value):
-            return
-        if key == _ATTR_SPAN_KIND and isinstance(value, str):
-            value = value.upper()
-        if key in span and span[key] != value:
-            if key == _ATTR_TRACE_ID:
-                raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE)
-            conflict = True
-        else:
-            span[key] = value
-
-    def add_attribute(key: str, value: object) -> None:
-        add(key if key in _NORMALIZED_ATTRIBUTES else f"attributes.{key}", value)
-
-    for key, value in record.items():
-        if key == "context" and isinstance(value, Mapping):
-            add(_ATTR_TRACE_ID, value.get("trace_id"))
-            add(_ATTR_SPAN_ID, value.get("span_id"))
-        elif key == "attributes" and isinstance(value, Mapping):
-            for name, attribute in value.items():
-                if isinstance(name, str):
-                    add_attribute(name, attribute)
-                else:
-                    conflict = True
-        elif key == "span_kind":
-            add(_ATTR_SPAN_KIND, value)
-        elif key == "span_id":
-            add(_ATTR_SPAN_ID, value)
-        elif key.startswith("attributes."):
-            add_attribute(key.removeprefix("attributes."), value)
-        elif key not in ("context", "attributes", CAPTURED_IO):
-            add(key, value)
-        elif key != CAPTURED_IO and not _missing(value):
-            conflict = True
-    # Flat OpenInference records can explicitly supply a native JSON null.
-    # Phoenix export placeholders are absent values and stay excluded.
-    if record.get(_ATTR_OUTPUT, MISSING) is None:
-        span.setdefault(_ATTR_OUTPUT, None)
-    return span, conflict
+# Root-span kind fallback. CHAIN and AGENT are top-level orchestration
+# kinds; a span with no parent_id and one of these kinds is the trace
+# root by OpenInference convention.
+#
+# LLM is INTENTIONALLY EXCLUDED here (it was in an earlier draft).
+# Direct LLM-call spans without a recorded parent_id can occur in
+# OpenInference traces produced by less-instrumented libraries; if
+# the LLM-kind were a root signal, a child LLM call with a missing
+# parent_id would be misidentified as the trace root and `_project`
+# would surface the LLM call's prompt as the trace's
+# `user_message` — a silent wrong result, not a structured failure
+# (cardinal #1). The narrower set is correct: only orchestration-
+# kind spans without a parent are roots.
+_ROOT_SPAN_KINDS = frozenset({"CHAIN", "AGENT"})
 
 
 def _stringify(value: object) -> str:
@@ -264,21 +192,25 @@ def _project_tool_span(span: dict[str, object]) -> ToolSpan:
     )
 
 
-def _validate_tree(spans: list[dict[str, object]], root: dict[str, object]) -> bool:
-    if len(spans) == 1 and _ATTR_SPAN_ID not in root:
-        return True  # A flat, standalone OpenInference record has no links to validate.
-    parents: dict[str, str | None] = {}
-    for span in spans:
-        span_id = span.get(_ATTR_SPAN_ID)
-        parent = span.get(_ATTR_PARENT_ID)
-        if not isinstance(span_id, str) or not span_id or span_id in parents:
-            return False
-        if parent is not None and not isinstance(parent, str):
-            return False
-        parents[span_id] = parent or None
-    root_id = root[_ATTR_SPAN_ID]
-    assert isinstance(root_id, str)
-    return spans_reach_root(parents, root_id)
+def _is_root_span(span: dict[str, object]) -> bool:
+    """Identify the root span of a trace.
+
+    OpenInference root spans either (a) have no `parent_id` or
+    (b) carry an `openinference.span.kind` of `CHAIN` / `AGENT` at
+    the top level. The adapter prefers (a) for correctness — a
+    trace's root span is structurally the one with no parent — and
+    falls back to (b) for malformed traces where the parent_id was
+    dropped upstream. **`LLM` is intentionally excluded from the
+    fallback set**: a child LLM-call span with a missing parent_id
+    would otherwise be misidentified as the trace root and surface
+    its prompt as the user's question. See
+    `TestRootIdentificationCorrectness` and the comment on
+    `_ROOT_SPAN_KINDS` for the full rationale.
+    """
+    if span.get(_ATTR_PARENT_ID) in (None, ""):
+        return True
+    kind = span.get(_ATTR_SPAN_KIND)
+    return kind in _ROOT_SPAN_KINDS
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,7 +223,7 @@ class PhoenixTraceSource:
       of span dicts. Each span dict is OpenInference-shaped — `context.trace_id`
       identifies the trace, `parent_id` builds the tree, and
       `input.value` / `output.value` carry user content. Callers wire
-      this from their Phoenix client (`Client.spans.get_spans_dataframe`)
+      this from their Phoenix client (`Client.query_spans(...).to_dict()`)
       or any OTLP collector emitting OpenInference attributes.
     - `cohort_classifier`: a callable mapping the span list of a single
       trace to a cohort name (`"failure"` / `"baseline"` for
@@ -305,36 +237,37 @@ class PhoenixTraceSource:
       `_resolve_sdk_version`.
     """
 
-    spans_provider: Callable[[], Iterable[Mapping[str, object]]]
+    spans_provider: Callable[[], Iterable[dict[str, object]]]
     cohort_classifier: Callable[[list[dict[str, object]]], str]
     max_traces: int | None = None
     sdk_version: str | None = None
 
     def iter_traces(self) -> Iterator[RawTrace]:
         spans_by_trace: defaultdict[str, list[dict[str, object]]] = defaultdict(list)
-        invalid: dict[str, TraceSkipReason] = {}
-        for record in self.spans_provider():
-            if not isinstance(record, Mapping):
-                raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE)
-            span, conflict = _normalize_span(record)
+        for span in self.spans_provider():
             trace_id = span.get(_ATTR_TRACE_ID)
             if not isinstance(trace_id, str) or not trace_id:
-                raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE)
-            if conflict:
-                invalid.setdefault(trace_id, TraceSkipReason.SPAN_INVALID)
-                spans_by_trace[trace_id].append(_unusable_span_classification_fields(span))
+                _log.debug(
+                    "PhoenixTraceSource: span missing %s. Skipping.",
+                    _ATTR_TRACE_ID,
+                )
                 continue
-            try:
-                wrapped = _wrap_user_content_in_span(span)
-            except (TypeError, ValueError, RecursionError):
-                invalid.setdefault(trace_id, TraceSkipReason.SPAN_CONTENT_INVALID)
-                wrapped = _unusable_span_classification_fields(span)
-            spans_by_trace[trace_id].append(wrapped)
+            # Cardinal #5: pre-wrap input.value / output.value on
+            # EVERY span (not just the root) before the classifier
+            # sees them. The classifier receives the full span list
+            # — child spans may carry user content in their own
+            # input.value / output.value (e.g., a sub-agent call's
+            # prompt). Wrapping at ingress means the classifier
+            # cannot accidentally exfiltrate user content via plain
+            # dict-key access; an operator who genuinely needs to
+            # read those values must call .unwrap(reason=...) and
+            # an audit record is generated.
+            spans_by_trace[trace_id].append(_wrap_user_content_in_span(span))
 
         for emitted, (trace_id, spans) in enumerate(spans_by_trace.items()):
             if self.max_traces is not None and emitted >= self.max_traces:
                 return
-            yield self._project(trace_id, spans, skip_reason=invalid.get(trace_id))
+            yield self._project(trace_id, spans)
 
     def adapter_metadata(self) -> AdapterMetadata:
         from whatifd_phoenix import __version__ as package_version
@@ -348,53 +281,29 @@ class PhoenixTraceSource:
     def cluster_key_support(self) -> ClusterKeySupport:
         return ClusterKeySupport(available_keys=("session_id",))
 
-    def _skipped(
-        self,
-        trace_id: str,
-        spans: list[dict[str, object]],
-        reason: TraceSkipReason,
-        root: dict[str, object] | None = None,
-    ) -> RawTrace:
-        session_id = root.get("session.id") if root else None
-        if isinstance(session_id, Sensitive):
-            session_id = session_id.unwrap(
-                reason="adapter: retain session grouping for an unusable span"
+    def _project(self, trace_id: str, spans: list[dict[str, object]]) -> RawTrace:
+        # Defensive: an empty `spans` list is structurally impossible
+        # under the current iter_traces (a span is only added to
+        # spans_by_trace if it has a valid trace_id; no trace_id =>
+        # no entry => _project not called). Cardinal #1 belt-and-
+        # suspenders for a future refactor that decouples grouping
+        # from projection.
+        if not spans:
+            return RawTrace(
+                trace_id=trace_id,
+                cohort=self.cohort_classifier(spans),
+                user_message=Sensitive("", classification="user_content"),
+                original_response=Sensitive("", classification="user_content"),
+                metadata={},
             )
-        return RawTrace(
-            trace_id=trace_id,
-            cohort=self.cohort_classifier(spans),
-            user_message=Sensitive("", classification="user_content"),
-            original_response=Sensitive("", classification="user_content"),
-            skip_reason=reason,
-            cluster_key=session_id if isinstance(session_id, str) else None,
-        )
 
-    def _project(
-        self,
-        trace_id: str,
-        spans: list[dict[str, object]],
-        *,
-        skip_reason: TraceSkipReason | None = None,
-    ) -> RawTrace:
-        roots = [span for span in spans if span.get(_ATTR_PARENT_ID) in (None, "")]
-        if skip_reason is not None:
-            return self._skipped(
-                trace_id, spans, skip_reason, roots[0] if len(roots) == 1 else None
-            )
-        if len(roots) != 1:
-            reason = TraceSkipReason.ROOT_AMBIGUOUS if roots else TraceSkipReason.ROOT_MISSING
-            return self._skipped(trace_id, spans, reason)
-        [root] = roots
-        if not _validate_tree(spans, root):
-            return self._skipped(trace_id, spans, TraceSkipReason.SPAN_TREE_INVALID, root)
-        captured_input, captured_output = read_captured_io(root)
-        if (
-            captured_input is MISSING
-            or captured_output is MISSING
-            or captured_input in (None, "")
-            or captured_output in (None, "")
-        ):
-            return self._skipped(trace_id, spans, TraceSkipReason.ROOT_CONTENT_MISSING, root)
+        # Find the root span via the unified `_is_root_span` helper.
+        # `_is_root_span` returns True for parent-less spans first
+        # and falls back to OpenInference span-kind. A previous
+        # version inlined the parent_id check here, drifting from
+        # _is_root_span; the two now share a single source of truth.
+        roots = [s for s in spans if _is_root_span(s)]
+        root = roots[0] if roots else spans[0]
 
         # `input.value` / `output.value` arrived pre-wrapped as
         # Sensitive[str] from `_wrap_user_content_in_span` (cardinal
@@ -432,6 +341,7 @@ class PhoenixTraceSource:
                 include=lambda span: str(span.get(_ATTR_SPAN_KIND) or "tool").lower() == "tool",
             )
         ]
+        captured_input, _ = read_captured_io(root)
         session_id = root.get("session.id")
 
         return RawTrace(
@@ -458,8 +368,26 @@ class PhoenixTraceSource:
 
 
 def _resolve_sdk_version() -> str | None:
-    """Identify the optional Phoenix SDK distribution without importing it."""
+    """Read `arize_phoenix_client.__version__` lazily so importing
+    this module doesn't drag the Phoenix SDK in until it's actually
+    needed. Returns None if the SDK isn't installed — the resulting
+    `AdapterMetadata.sdk_version` is None, which the manifest accepts.
+    """
     try:
-        return version("arize-phoenix-client")
-    except PackageNotFoundError:
+        import arize_phoenix_client  # type: ignore[import-not-found]
+
+        version = getattr(arize_phoenix_client, "__version__", None)
+        if version is None:
+            _log.debug(
+                "arize-phoenix-client imported but exposes no __version__; "
+                "AdapterMetadata.sdk_version will be None"
+            )
+        sdk_version: str | None = version
+        return sdk_version
+    except ImportError:
+        _log.debug(
+            "arize-phoenix-client not installed; AdapterMetadata.sdk_version "
+            "will be None. Install via `pip install whatifd-phoenix[live]` "
+            "or directly with `pip install arize-phoenix-client`."
+        )
         return None

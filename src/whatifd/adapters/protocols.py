@@ -48,6 +48,7 @@ from whatifd.adapters.pii import (
 )
 from whatifd.cache.keying import CacheKeyComponents
 from whatifd.contract import ScoreCase, ToolSpan
+from whatifd.types.primitives import JsonPrimitive
 from whatifd.types.sensitive import Sensitive
 from whatifd.types.statistical import ClusterKeySupport
 
@@ -70,6 +71,23 @@ class AdapterMetadata:
     adapter_id: str
     package_version: str
     sdk_version: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ToolRecordingFailure:
+    """Safe diagnostics for a tool transcript the adapter could not collect."""
+
+    reason: str
+    exception_type: str | None = None
+    http_status: int | None = None
+
+    def details(self) -> dict[str, JsonPrimitive]:
+        details: dict[str, JsonPrimitive] = {"reason": self.reason}
+        if self.exception_type is not None:
+            details["exception_type"] = self.exception_type
+        if self.http_status is not None:
+            details["http_status"] = self.http_status
+        return details
 
 
 class RawTrace(BaseModel):
@@ -108,7 +126,7 @@ class RawTrace(BaseModel):
     replay_context: Sensitive[str] | None = Field(
         default=None, description="Recorded structured input as a JSON object."
     )
-    tool_recording_error: str | None = Field(
+    tool_recording_error: ToolRecordingFailure | None = Field(
         default=None, description="Why a required tool transcript could not be collected."
     )
     # `tool_spans` is the typed `whatifd.contract.ToolSpan` (issue #108):

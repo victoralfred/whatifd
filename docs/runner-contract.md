@@ -45,7 +45,7 @@ The original input recovered from the production trace.
 |---|---|---|
 | `user_message` | `str` | Plain text. Whatif unwraps `Sensitive[str]` from the adapter side before handing it to your runner. |
 | `trace_id` | `str \| None` | Stable trace identity from the provider. |
-| `context` | `dict \| None` | When available, `recorded_input` contains the captured structured input. The runner decides which parts of it to use. |
+| `context` | `dict[str, JsonValue] \| None` | When available, `recorded_input` contains the captured structured input. Context accepts finite JSON values. The runner decides which parts of it to use. |
 | `metadata` | `dict[str, Any]` | Free-form trace metadata pulled from the source tracer. `extra="allow"` — extra fields preserved. |
 
 ### `ReplayConfig`

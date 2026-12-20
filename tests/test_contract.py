@@ -31,6 +31,18 @@ def test_trace_input_with_metadata():
     assert ti.metadata["trace_id"] == "abc"
 
 
+def test_trace_input_context_round_trips_nested_json() -> None:
+    context = {"recorded_input": {"messages": ["prior turn"], "scores": [0.5, None, True]}}
+    trace = TraceInput(user_message="next turn", context=context)
+    assert TraceInput.model_validate_json(trace.model_dump_json()).context == context
+
+
+@pytest.mark.parametrize("value", [object(), {1: "not a JSON key"}, [float("inf"), float("nan")]])
+def test_trace_input_rejects_non_json_context(value: object) -> None:
+    with pytest.raises(ValidationError):
+        TraceInput.model_validate({"user_message": "hello", "context": {"recorded_input": value}})
+
+
 def test_replay_config_defaults_are_none():
     cfg = ReplayConfig()
     assert cfg.system_prompt is None

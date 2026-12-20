@@ -50,7 +50,9 @@ def _trace_signature(trace: RawTrace) -> bytes:
                 trace.cohort,
                 trace.cluster_key,
                 trace.skip_reason,
-                trace.tool_recording_error,
+                trace.tool_recording_error.reason
+                if trace.tool_recording_error is not None
+                else None,
                 trace.replay_context.unwrap(reason=reason)
                 if trace.replay_context is not None
                 else None,

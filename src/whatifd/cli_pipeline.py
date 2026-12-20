@@ -142,7 +142,7 @@ def build_delta_fn(
                 raise ToolTranscriptError(
                     "tool_recording_incomplete",
                     "The source could not supply a required transcript.",
-                    reason=rt.tool_recording_error,
+                    **rt.tool_recording_error.details(),
                 )
             tool_cache = build_tool_cache(rt.tool_spans, trace_id=rt.trace_id)
         except ToolTranscriptError as exc:

@@ -3,7 +3,9 @@
 from dataclasses import replace
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from langfuse.api.core.api_error import ApiError
 from whatifd_datadog import DatadogTraceSource
 from whatifd_langfuse import LangfuseTraceSource
 from whatifd_phoenix import PhoenixTraceSource
@@ -93,7 +95,7 @@ def _datadog(missing_args: bool) -> TraceSource:
     return DatadogTraceSource(spans_provider=lambda: spans, cohort_classifier=lambda _: "baseline")
 
 
-def _langfuse(missing_args: bool) -> TraceSource:
+def _langfuse(missing_args: bool, *, fetch_error: Exception | None = None) -> TraceSource:
     observations = []
     for i in (2, 1):
         item = SimpleNamespace(
@@ -119,6 +121,8 @@ def _langfuse(missing_args: bool) -> TraceSource:
 
     def get(trace_id: str):
         assert trace_id == trace.id
+        if fetch_error is not None:
+            raise fetch_error
         return SimpleNamespace(observations=observations)
 
     api = SimpleNamespace(
@@ -128,6 +132,37 @@ def _langfuse(missing_args: bool) -> TraceSource:
         )
     )
     return LangfuseTraceSource(api=api, cohort_classifier=lambda _: "baseline")
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (ApiError(status_code=503, body="PRIVATE_FIXTURE_RESPONSE"), 503),
+        (httpx.ReadTimeout("PRIVATE_FIXTURE_RESPONSE"), None),
+    ],
+)
+def test_langfuse_detail_failure_retains_safe_diagnostics(
+    error: Exception, status: int | None
+) -> None:
+    source = _langfuse(False, fetch_error=error)
+
+    def run(trace_input: TraceInput, config: ReplayConfig, tool_cache: ToolCache) -> ReplayOutput:
+        pytest.fail("Replay started without the required Langfuse tool transcript.")
+
+    report = _run_tool_fixture(source, run)
+    assert report.verdict_state == "inconclusive"
+    (failure,) = report.failures
+    assert (failure.stage, failure.code) == ("replay", "tool_recording_incomplete")
+    assert failure.details["reason"] == "observation_fetch_failed"
+    assert failure.details["exception_type"] == type(error).__name__
+    assert failure.details.get("http_status") == status
+    assert "PRIVATE_FIXTURE_RESPONSE" not in repr(failure)
+
+
+def test_langfuse_does_not_convert_programming_errors_to_fetch_failures() -> None:
+    source = _langfuse(False, fetch_error=RuntimeError("fixture programming error"))
+    with pytest.raises(RuntimeError, match="fixture programming error"):
+        list(source.iter_traces())
 
 
 @pytest.mark.parametrize("provider", [_phoenix, _datadog, _langfuse])
@@ -156,25 +191,7 @@ def test_provider_tool_transcript_through_replay(provider, scenario: str) -> Non
             calls.append(tool_cache.lookup("weather", _ARGS))
         return ReplayOutput(text="candidate")
 
-    delta = build_delta_fn(
-        loaded_runner=LoadedRunner(callable_=run, kind="sync", reference="fixture"),
-        scorer=StubScorer(),
-        change=ChangeConfig(system_prompt="x"),
-        replay_timeout_seconds=10.0,
-    )
-    floor = TrustFloor()
-    policy = DecisionPolicy()
-    report = run_pipeline(
-        source,
-        delta_fn=delta,
-        floor=floor,
-        policy=policy,
-        runtime=replace(
-            _default_runtime(floor=floor, policy=policy), experiment_shape="regression_check"
-        ),
-        methodology=_default_methodology(),
-        cache_summary=_default_cache_summary(),
-    )
+    report = _run_tool_fixture(source, run)
     (cohort,) = report.cohort_results
     if scenario == "complete":
         assert not report.failures
@@ -199,3 +216,25 @@ def test_provider_tool_transcript_through_replay(provider, scenario: str) -> Non
                 "caught_mismatch": "tool_cache_miss",
             }[scenario]
         )
+
+
+def _run_tool_fixture(source: TraceSource, run):
+    delta = build_delta_fn(
+        loaded_runner=LoadedRunner(callable_=run, kind="sync", reference="fixture"),
+        scorer=StubScorer(),
+        change=ChangeConfig(system_prompt="x"),
+        replay_timeout_seconds=10.0,
+    )
+    floor = TrustFloor()
+    policy = DecisionPolicy()
+    return run_pipeline(
+        source,
+        delta_fn=delta,
+        floor=floor,
+        policy=policy,
+        runtime=replace(
+            _default_runtime(floor=floor, policy=policy), experiment_shape="regression_check"
+        ),
+        methodology=_default_methodology(),
+        cache_summary=_default_cache_summary(),
+    )

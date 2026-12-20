@@ -6,7 +6,9 @@ import json
 import math
 from collections.abc import Callable, Sequence
 from datetime import datetime
-from typing import Literal, TypeVar
+from typing import Literal, TypeVar, cast
+
+from pydantic import JsonValue
 
 from whatifd.contract import ToolSpan
 from whatifd.serialization.canonical import canonical_json_bytes
@@ -46,10 +48,10 @@ def _validate_json(value: object) -> None:
     raise ValueError("Expected a finite JSON value.")
 
 
-def decode_recorded_json(text: str) -> object:
+def decode_recorded_json(text: str) -> JsonValue:
     value: object = json.loads(text)
     _validate_json(value)
-    return value
+    return cast(JsonValue, value)
 
 
 def structured_input(

@@ -33,7 +33,7 @@ from __future__ import annotations
 from collections.abc import Awaitable
 from typing import Any, Literal, Protocol, runtime_checkable
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 from whatifd.types.sensitive import Sensitive
 
@@ -50,13 +50,13 @@ class TraceInput(BaseModel):
     applied.
     """
 
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="allow", allow_inf_nan=False)
 
     user_message: str = Field(
         ..., description="The user-visible message that originally entered the agent."
     )
     trace_id: str | None = Field(default=None, description="Stable provider trace identifier.")
-    context: dict[str, Any] | None = Field(
+    context: dict[str, JsonValue] | None = Field(
         default=None, description="Captured structured input for replay, if supplied by the source."
     )
     metadata: dict[str, Any] = Field(

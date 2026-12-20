@@ -14,13 +14,17 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from json import JSONDecodeError
 from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
 
+from httpx import HTTPError, HTTPStatusError
+from pydantic import ValidationError
 from whatifd.adapters.pii import wrap_pii_attributes
 from whatifd.adapters.protocols import (
     AdapterMetadata,
     RawTrace,
+    ToolRecordingFailure,
 )
 from whatifd.adapters.tool_recording import (
     MISSING,
@@ -175,33 +179,42 @@ class LangfuseTraceSource:
     def cluster_key_support(self) -> ClusterKeySupport:
         return ClusterKeySupport(available_keys=("session_id",))
 
-    def _tool_spans(self, trace: _TraceLike) -> tuple[list[ToolSpan], str | None]:
+    def _tool_spans(self, trace: _TraceLike) -> tuple[list[ToolSpan], ToolRecordingFailure | None]:
         observations = getattr(trace, "observations", None)
         if observations is None or observations == []:
             return [], None
         if not isinstance(observations, list):
-            return [], "invalid_observation_list"
+            return [], ToolRecordingFailure("invalid_observation_list")
         references = {item for item in observations if isinstance(item, str)}
         if references:
             fetch = getattr(self.api.trace, "get", None)
             if not callable(fetch):
-                return [], "observation_detail_unavailable"
+                return [], ToolRecordingFailure("observation_detail_unavailable")
+            from langfuse.api.core.api_error import ApiError
+
             try:
                 details = fetch(trace_id=trace.id)
-            except Exception:
-                return [], "observation_fetch_failed"
+            except (ApiError, HTTPError, TimeoutError, JSONDecodeError, ValidationError) as exc:
+                status = None
+                if isinstance(exc, ApiError):
+                    status = exc.status_code
+                elif isinstance(exc, HTTPStatusError):
+                    status = exc.response.status_code
+                return [], ToolRecordingFailure(
+                    "observation_fetch_failed", type(exc).__name__, status
+                )
             observations = getattr(details, "observations", None)
             if not isinstance(observations, list) or not references.issubset(
                 item_id
                 for item in observations
                 if isinstance(item_id := getattr(item, "id", None), str)
             ):
-                return [], "observations_incomplete"
+                return [], ToolRecordingFailure("observations_incomplete")
         tools = [item for item in observations if str(getattr(item, "type", "")).upper() == "TOOL"]
         if len(tools) > 1:
             times = [datetime_order(getattr(item, "start_time", None)) for item in tools]
             if None in times or len(set(times)) != len(times):
-                return [], "observation_order_unavailable"
+                return [], ToolRecordingFailure("observation_order_unavailable")
         return [
             recorded_tool_span(
                 name=getattr(item, "name", None),

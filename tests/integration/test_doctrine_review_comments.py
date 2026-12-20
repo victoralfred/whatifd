@@ -19,8 +19,12 @@ pytestmark = pytest.mark.skipif(
 
 
 def _project(record: dict[str, object]) -> str:
+    workflow = yaml.safe_load((_ROOT / ".github/workflows/pr-review.yml").read_text())
+    [review_step] = [
+        step for step in workflow["jobs"]["review"]["steps"] if step.get("id") == "review"
+    ]
     result = subprocess.run(
-        ["jq", "-ce", "-f", str(_ROOT / "tools/pr_review_public.jq")],
+        ["jq", "-ce", review_step["env"]["PUBLIC_REVIEW_FILTER"]],
         input=json.dumps(record),
         check=True,
         text=True,

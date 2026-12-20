@@ -160,6 +160,8 @@ def _run_pipeline(
             details = {"reason": exc.reason.name.lower()}
             if type(exc.http_status) is int and 100 <= exc.http_status <= 599:
                 details["http_status"] = exc.http_status
+            if exc.exception_type is not None:
+                details["exception_type"] = _safe_exception_type(exc.exception_type)
         else:
             code, message, details = exc.code, str(exc), exc.details
         failure = make_failure_record(code, id=code, message=message, details=details)

@@ -168,7 +168,7 @@ class LangfuseTraceSource:
     caps emitted traces only after all pages have been assembled.
     """
 
-    api: _ObservationsAPI | _LegacyAPI
+    api: _ObservationsAPI | _LegacyAPI | Callable[[], _ObservationsAPI]
     cohort_classifier: Callable[[_TraceLike], str]
     page_limit: int = 50
     max_traces: int | None = None
@@ -188,6 +188,8 @@ class LangfuseTraceSource:
 
     def iter_traces(self) -> Iterator[RawTrace]:
         api = self.api
+        if not isinstance(api, (_ObservationsAPI, _LegacyAPI)) and callable(api):
+            api = api()
         if not self.legacy and isinstance(api, _ObservationsAPI):
             yield from self._iter_observations(api.observations)
         elif isinstance(api, _LegacyAPI) and isinstance(api.trace, _TraceClientLike):

@@ -22,3 +22,5 @@ started_at: 2026-12-20T12:45:07Z
 ## PR review follow-up
 
 A fresh Claude review of the original PR revision identified the SDK constructor test gap and asked for clearer trace and provider diagnostics. The original automated run retained only its verdict. This follow-up validates the real constructor through the wire fixtures, gives malformed content its own diagnostic, and registers provider snapshot failures and remedies in the report. Observations v2 classifiers now receive wrapped content without raw child rows. The trusted workflow publishes bounded verdict reasons and doctrine citations as visible comment text.
+
+The next review asked for structured SDK setup failures, an explicit provenance boundary for comment filtering, and direct span-tree tests. The SDK now initializes during ingestion and failures use the registered snapshot finding. The comment filter is part of the trusted workflow definition and consumes only the checker's structured output. Unit tests cover connected roots, external parents, orphan chains, and cycles.

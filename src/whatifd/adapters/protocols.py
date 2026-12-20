@@ -105,10 +105,20 @@ class TraceSourceError(ValueError):
         LEGACY_UNAVAILABLE = (
             "does not support legacy Langfuse reads. Use SDK v4 or Observations v2."
         )
+        CLIENT_SETUP = (
+            "could not initialize the Langfuse SDK. Check LANGFUSE_HOST and the installed SDK."
+        )
 
-    def __init__(self, reason: Reason, *, http_status: int | None = None) -> None:
+    def __init__(
+        self,
+        reason: Reason,
+        *,
+        http_status: int | None = None,
+        exception_type: str | None = None,
+    ) -> None:
         self.reason = reason
         self.http_status = http_status
+        self.exception_type = exception_type
         super().__init__(reason.value)
 
 

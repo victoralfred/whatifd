@@ -166,18 +166,10 @@ def test_build_trace_source_langfuse_import_failure_wraps_to_factory_error(
     assert "pip install whatifd-langfuse" in msg
 
 
-def test_build_trace_source_langfuse_sdk_construction_failure_wraps_to_factory_error(
+def test_langfuse_sdk_construction_failure_surfaces_at_ingestion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Cardinal #1: a `Langfuse(host=..., ...)` constructor exception
-    (malformed URL, auth handshake error, etc.) MUST surface as
-    `AdapterFactoryError` — NOT a leaked SDK exception.
-
-    Without the boundary catch around the constructor call, a typo
-    in `LANGFUSE_HOST` would propagate as a raw `ValueError` past
-    the CLI's `AdapterFactoryError` handler and surface as a stack
-    trace instead of an actionable setup-failure exit.
-    """
+    """The pipeline can report SDK setup failures before replay begins."""
     monkeypatch.setenv("LANGFUSE_HOST", "https://example")
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
@@ -186,6 +178,8 @@ def test_build_trace_source_langfuse_sdk_construction_failure_wraps_to_factory_e
     # Stable across SDK versions (no real Langfuse import).
     import sys
     import types
+
+    from whatifd.adapters.protocols import TraceSourceError
 
     fake_langfuse = types.ModuleType("langfuse")
 
@@ -196,13 +190,13 @@ def test_build_trace_source_langfuse_sdk_construction_failure_wraps_to_factory_e
     fake_langfuse.Langfuse = _Boom  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "langfuse", fake_langfuse)
 
-    with pytest.raises(AdapterFactoryError) as excinfo:
-        build_trace_source(SourceConfig(adapter="langfuse"))
-    msg = str(excinfo.value)
-    assert "langfuse adapter construction failed" in msg
-    assert "ValueError" in msg
-    # Actionable: the message points at the likely culprits.
-    assert "LANGFUSE_HOST" in msg
+    source = build_trace_source(SourceConfig(adapter="langfuse"))
+    with pytest.raises(TraceSourceError) as excinfo:
+        next(source.iter_traces())
+    assert excinfo.value.reason is TraceSourceError.Reason.CLIENT_SETUP
+    assert excinfo.value.exception_type == "ValueError"
+    assert "LANGFUSE_HOST" in str(excinfo.value)
+    assert "simulated SDK-side host validation failure" not in str(excinfo.value)
 
 
 def test_build_trace_source_langfuse_empty_string_host_treated_as_absent(

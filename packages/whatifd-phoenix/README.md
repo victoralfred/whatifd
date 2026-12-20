@@ -28,6 +28,7 @@ from whatifd_phoenix import PhoenixTraceSource
 
 client = Client(endpoint="http://localhost:6006")
 
+
 def spans_provider():
     # Cardinal #9 (orchestration, not compute) note: avoid
     # `df.iterrows()` — it's pandas-backed row iteration that pulls
@@ -38,12 +39,14 @@ def spans_provider():
     spans = client.query_spans(query=...).to_dict(orient="records")
     yield from spans
 
+
 def classify(spans):
     # Cohort classification has access to ALL spans of a trace
     # (root + children), so a tag set on a tool span is reachable.
     if any(s.get("attributes.tag.failed") for s in spans):
         return "failure"
     return "baseline"
+
 
 source = PhoenixTraceSource(
     spans_provider=spans_provider,

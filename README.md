@@ -48,10 +48,14 @@ loaded_runner = load_runner("python:my_agent.replay:run")
 
 scorer = build_scorer(ScorerConfig(adapter="stub"))  # or wire a real Inspect AI scorer
 
-trace_source = StubTraceSource(specs=[
-    StubTraceSpec(trace_id="f-1", user_message="...", original_response="...", cohort="failure"),
-    # ...
-])
+trace_source = StubTraceSource(
+    specs=[
+        StubTraceSpec(
+            trace_id="f-1", user_message="...", original_response="...", cohort="failure"
+        ),
+        # ...
+    ]
+)
 
 delta_fn = build_delta_fn(
     loaded_runner=loaded_runner,

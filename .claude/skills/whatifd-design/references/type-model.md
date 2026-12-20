@@ -38,7 +38,7 @@ Structural. Non-overridable. Versioned for CI stability.
 @dataclass(frozen=True, slots=True)
 class TrustFloor:
     version: str  # "v1", sticky in manifest
-    source: str   # e.g., "whatifd-0.1.0"
+    source: str  # e.g., "whatifd-0.1.0"
     min_selected_per_required_cohort: int = 5
     min_replayed_per_required_cohort: int = 5
     min_scored_per_required_cohort: int = 5
@@ -70,7 +70,9 @@ class DecisionPolicy:
     scorer_cache_mode: Literal["auto", "on", "off", "read_only", "refresh"] = "auto"
     scorer_cache_warn_after_days: int = 30
     scorer_cache_block_after_days: int = 90
-    scorer_cache_storage_profile: Literal["normalized_result_only", "full_judge_io"] = "normalized_result_only"
+    scorer_cache_storage_profile: Literal["normalized_result_only", "full_judge_io"] = (
+        "normalized_result_only"
+    )
 
     # Per V0_1_DECISION_RECORD §6, v0.1 has no --accept-no-ci flag.
     # CI unavailability forces Inconclusive (blocks_all). max_ci_width
@@ -140,6 +142,7 @@ class FloorPassedProof:
     No public constructor. The frozen=True dataclass on Ship requires this token,
     so Ship cannot be instantiated outside the floor pipeline.
     """
+
     __slots__ = ("_floor_version", "_evaluated_at")
 
     def __init__(self, *, _internal_token: object, floor_version: str, evaluated_at: str):
@@ -147,6 +150,7 @@ class FloorPassedProof:
             raise TypeError("FloorPassedProof cannot be constructed directly")
         object.__setattr__(self, "_floor_version", floor_version)
         object.__setattr__(self, "_evaluated_at", evaluated_at)
+
 
 _FLOOR_INTERNAL_TOKEN = object()  # module-private
 
@@ -202,9 +206,7 @@ class CohortResult:
     # is the policy-quality assessment (is the width below max_ci_width?).
     # ci_unavailable_reason is populated when ci_computable=False.
     ci_computable: bool
-    ci_unavailable_reason: Literal[
-        "sample_too_small", "zero_variance", "computation_failed", None
-    ]
+    ci_unavailable_reason: Literal["sample_too_small", "zero_variance", "computation_failed", None]
     median_delta: DecimalString | None  # "0.310" not 0.31, see determinism notes
     ci_lower: DecimalString | None
     ci_upper: DecimalString | None
@@ -338,6 +340,7 @@ class Sensitive(Generic[T]):
     Any direct serialization (json, repr, str, format) produces a redacted form.
     Unwrapping requires explicit .unwrap(reason: str) which audit-logs.
     """
+
     __slots__ = ("_value", "classification")
 
     def __init__(self, value: T, classification: str):
@@ -360,11 +363,13 @@ class Sensitive(Generic[T]):
 
     def unwrap(self, *, reason: str, location: str | None = None) -> T:
         """Explicit unwrap. The reason argument is logged and persisted in manifest."""
-        _audit_log.record(SensitiveUnwrap(
-            classification=self.classification,
-            reason=reason,
-            location=location or _infer_caller(),
-        ))
+        _audit_log.record(
+            SensitiveUnwrap(
+                classification=self.classification,
+                reason=reason,
+                location=location or _infer_caller(),
+            )
+        )
         return self._value
 ```
 
@@ -501,9 +506,9 @@ class JudgeMethodDisclosure:
 class EffectSizeDisclosure:
     practical_delta: DecimalString  # epsilon, the magnitude threshold
     practical_delta_source: Literal[
-        "policy",                              # user-configured
-        "calibrated_from_judge_noise_floor",   # measured against calibration set
-        "unknown",                             # default; not empirically calibrated
+        "policy",  # user-configured
+        "calibrated_from_judge_noise_floor",  # measured against calibration set
+        "unknown",  # default; not empirically calibrated
     ]
     judge_noise_floor: DecimalString | None
     warning: str | None = None  # e.g., "epsilon < judge_noise_floor"
@@ -542,6 +547,7 @@ class ClusterKeySupport:
     """Declared by TraceSource.cluster_key_support(). Describes which real
     clustering keys this tracer adapter can supply. whatifd must not fabricate
     cluster keys for confirmatory verdicts in v0.1."""
+
     available_keys: tuple[str, ...]
     preferred_order: tuple[str, ...] = (
         "conversation_id",
@@ -560,8 +566,8 @@ class ClusterSelection:
 @dataclass(frozen=True, slots=True)
 class ClusteringPolicy:
     cluster_key: Literal[
-        "none",       # explicit i.i.d. assumption
-        "auto",       # use most granular available
+        "none",  # explicit i.i.d. assumption
+        "auto",  # use most granular available
         "user_id",
         "session_id",
         "conversation_id",
@@ -569,8 +575,8 @@ class ClusteringPolicy:
 
     fallback_behavior: Literal[
         "assume_independent",  # silent fallback (NOT recommended; warns by default)
-        "warn",                # default; report discloses i.i.d. assumption
-        "refuse",              # block Ship if no cluster key available
+        "warn",  # default; report discloses i.i.d. assumption
+        "refuse",  # block Ship if no cluster key available
     ] = "warn"
 ```
 

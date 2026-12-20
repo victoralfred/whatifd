@@ -14,6 +14,7 @@ from whatifd.contract import ReplayConfig, ReplayOutput, ToolCache, TraceInput
 @runtime_checkable
 class Runner(Protocol):
     """Sync runner."""
+
     def __call__(
         self,
         trace_input: TraceInput,
@@ -25,6 +26,7 @@ class Runner(Protocol):
 @runtime_checkable
 class AsyncRunner(Protocol):
     """Async runner. Sync and async are NOT interchangeable."""
+
     def __call__(
         self,
         trace_input: TraceInput,

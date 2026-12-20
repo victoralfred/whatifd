@@ -104,9 +104,7 @@ runtime = RunManifest(
     target="stub",
     trust_floor=floor,
     decision_policy=policy,
-    environment=EnvironmentFingerprint(
-        python="3.13.0", platform="linux", whatif_version="0.1.0"
-    ),
+    environment=EnvironmentFingerprint(python="3.13.0", platform="linux", whatif_version="0.1.0"),
 )
 methodology = MethodologyDisclosure(
     unit_of_analysis="paired_trace_delta",
@@ -125,9 +123,7 @@ methodology = MethodologyDisclosure(
         sample_unit="paired_trace_delta",
         ci_level=BOOTSTRAP_CI_LEVEL_DECIMAL,
         cluster_key=None,
-        assumptions=(
-            "i.i.d. resampling across paired traces (no cluster boundaries respected)",
-        ),
+        assumptions=("i.i.d. resampling across paired traces (no cluster boundaries respected)",),
         unavailable_reason=None,
     ),
     multiplicity=MultiplicityDisclosure(
@@ -167,9 +163,15 @@ cache_summary = CacheSummary(
     mode="off",
     storage_profile="normalized_result_only",
     storage_path=".whatifd/cache",
-    hits=0, misses=0, writes=0, stale_hits=0, corrupted_entries=0,
+    hits=0,
+    misses=0,
+    writes=0,
+    stale_hits=0,
+    corrupted_entries=0,
     policy=CachePolicySnapshot(
-        mode="off", warn_after_days=30, block_after_days=90,
+        mode="off",
+        warn_after_days=30,
+        block_after_days=90,
         storage_profile="normalized_result_only",
     ),
     policy_violations=(),
@@ -202,7 +204,7 @@ from whatifd.contract import ReplayOutput, ScoreCase, TraceInput, TraceOutput
 from whatifd_inspect_ai import InspectAIScorer
 
 scorer = InspectAIScorer(
-    score_fn=my_inspect_scorer,           # see whatifd-inspect-ai README
+    score_fn=my_inspect_scorer,  # see whatifd-inspect-ai README
     judge_provider="anthropic",
     judge_model_id="claude-opus-4-7",
     rubric_id="faithfulness-v1",
@@ -214,12 +216,8 @@ def delta_fn(rt: RawTrace) -> float:
     case = ScoreCase(
         trace_id=rt.trace_id,
         cohort=rt.cohort,
-        input=TraceInput(
-            user_message=rt.user_message.unwrap(reason="feed scorer")
-        ),
-        original_output=TraceOutput(
-            text=rt.original_response.unwrap(reason="feed scorer")
-        ),
+        input=TraceInput(user_message=rt.user_message.unwrap(reason="feed scorer")),
+        original_output=TraceOutput(text=rt.original_response.unwrap(reason="feed scorer")),
         replayed_output=ReplayOutput(text=run_my_replay(rt)),
     )
     result = scorer.score(case)
@@ -246,6 +244,7 @@ Render the full report:
 
 ```python
 from whatifd.render.markdown import render_full_report
+
 print(render_full_report(report))
 ```
 

@@ -88,6 +88,7 @@ The contract:
 # my_agent/replay.py
 from whatifd.contract import TraceInput, ReplayConfig, ToolCache, ReplayOutput
 
+
 def run(trace_input: TraceInput, config: ReplayConfig, tool_cache: ToolCache) -> ReplayOutput:
     """
     Re-execute the agent for a single trace.

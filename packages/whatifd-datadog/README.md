@@ -49,8 +49,7 @@ source = DatadogTraceSource(
     # ALWAYS bound the window — the Export API defaults to the last 15 min.
     spans_provider=make_spans_provider(client, ml_app="my-agent", from_ts="now-24h"),
     cohort_classifier=lambda spans: (
-        "failure" if any("whatifd:failure" in (s.get("tags") or []) for s in spans)
-        else "baseline"
+        "failure" if any("whatifd:failure" in (s.get("tags") or []) for s in spans) else "baseline"
     ),
 )
 

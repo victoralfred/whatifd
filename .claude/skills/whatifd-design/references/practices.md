@@ -145,12 +145,14 @@ Expected failures are values, not exceptions. The replay layer returns:
 class ReplaySuccess:
     output: ReplayOutput
 
+
 @dataclass(frozen=True, slots=True)
 class ReplayFailure:
     trace_id: str
     code: str
     message: str
     details: Mapping[str, JsonPrimitive]
+
 
 ReplayResult = ReplaySuccess | ReplayFailure
 ```
@@ -201,6 +203,7 @@ Pydantic v2 strict mode. Clear error messages over decode speed.
 
 ```python
 from pydantic import BaseModel, Field, ConfigDict
+
 
 class WhatifConfig(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
@@ -283,6 +286,7 @@ GUARDS: list[Guard] = [
     ci_availability_guard,
 ]
 
+
 def compute_verdict(result: ExperimentResult, policy: DecisionPolicy) -> Verdict:
     findings: list[DecisionFinding] = []
     for guard in GUARDS:
@@ -330,6 +334,7 @@ Pydantic for: config validation, JSON Schema generation for `ReportV01`. Datacla
 ```python
 # WRONG
 def process(raw: dict[str, Any]) -> dict[str, Any]: ...
+
 
 # RIGHT
 def process(raw: RawTrace) -> TraceInput: ...

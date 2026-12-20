@@ -10,6 +10,7 @@ Users write one Python function. whatifd owns everything else.
 # my_agent/replay.py
 from whatifd.contract import TraceInput, ReplayConfig, ToolCache, ReplayOutput
 
+
 def run(
     trace_input: TraceInput,
     config: ReplayConfig,
@@ -57,6 +58,7 @@ class SyncRunner(Protocol):
         config: ReplayConfig,
         tool_cache: ToolCache,
     ) -> ReplayOutput: ...
+
 
 class AsyncRunner(Protocol):
     async def run(

@@ -32,7 +32,7 @@ Format per entry:
 - `failure_codes.py` — proposed new registry code `runner_protocol_error` (stage replay, scope trace, retryable false; `details`: `raw_excerpt` ≤256 chars, `violation`). Cardinal #1: protocol pathologies stay distinguishable from agent exceptions. DEFERRED until the replay layer maps `ExecRunnerError` onto failures (today `ExecRunner` raises and the kernel's boundary catch records `runner_exception`).
 - `RunManifest`/report `runtime` — additive optional fields `runner_lane: "python"|"exec"` and `exec_runner: {argv, executable_sha256, runner_name, runner_version, protocol, restarts}`. `restarts` is non-deterministic; the rest `x-deterministic: true`. Additive but doctrine-guarded (cardinal #6) — schema doc + golden updates in the same PR. DEFERRED: would be dead schema until populated; lands with the manifest-population sub-PR.
 - Conformance: ✅ `whatifd exec-check <target>` harness LANDED; ✅ `examples/exec_agent_node/agent.js` zero-dep Node reference runner LANDED (CI-validated via exec-check where node is present). ✅ exec end-to-end through the real pipeline COVERED (`test_cli_pipeline.py::test_exec_runner_runs_through_kernel_and_produces_score` — an `exec:` runner flows through `build_delta_fn` → replay kernel → scorer and its `ReplayOutput` reaches the `ScoreCase`). ✅ byte-equal determinism fixture #8 LANDED (`tests/integration/test_exec_determinism.py` — two fresh subprocess runs over an exec runner produce a byte-equal deterministic subset). The exec lane's conformance/integration coverage is now complete; only the deferred dead-schema items (`runner_protocol_error`, `runtime.exec_runner`) remain, intentionally unimplemented until populated.
-**Status:** in_progress — spec ACCEPTED + §9 design questions settled; implementation cascade above decomposed into follow-up sub-PRs (loader+ExecRunner+teardown → registry code → manifest fields → conformance assets).
+**Status:** in_progress — spec ACCEPTED + 9 design questions settled; implementation cascade above decomposed into follow-up sub-PRs (loader+ExecRunner+teardown → registry code → manifest fields → conformance assets).
 **Resolution:** spec at `docs/runner-contract-exec.md`; this entry tracks the implementation until each cascade row lands.
 
 ### `whatifd.adapters` package introduced (Phase 4A.1)
@@ -510,7 +510,7 @@ Each format is a pure function `(ReportV01) -> str`. Walkthrough-match tests aga
       trace_id: str
       cohort: str
       delta: DecimalString
-      original_excerpt: Sensitive[str]   # snippet, not full trace
+      original_excerpt: Sensitive[str]  # snippet, not full trace
       replayed_excerpt: Sensitive[str]
       judge_rationale: Sensitive[str]
   ```

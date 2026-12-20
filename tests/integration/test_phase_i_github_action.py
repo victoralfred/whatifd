@@ -404,6 +404,21 @@ class TestExampleWorkflow:
         assert "secrets." not in yaml.safe_dump(publish)
         assert "summary.txt" not in yaml.safe_dump(publish)
 
+    def test_only_the_claude_review_step_uses_the_existing_anthropic_key(self) -> None:
+        workflow = yaml.safe_load(
+            (_REPO_ROOT / ".github/workflows/pr-review.yml").read_text(encoding="utf-8")
+        )
+        secret_steps = [
+            (job_name, step)
+            for job_name, job in workflow["jobs"].items()
+            for step in job["steps"]
+            if "secrets." in yaml.safe_dump(step)
+        ]
+        [(job_name, step)] = secret_steps
+        assert job_name == "review"
+        assert "tools/pr_checker.py" in step["run"]
+        assert step["env"]["ANTHROPIC_API_KEY"] == "${{ secrets.ANTHROPIC_API_KEY }}"
+
 
 class TestEveryStepDeclaresBashShell:
     """Every `run:` step declares `shell: bash` so Windows runners use Git

@@ -57,7 +57,7 @@ Keep the evaluation harness, provider configuration, and publication workflow on
 
 Fork reports are written as owner-only files. Trace failures use run-local references, safe diagnostic labels, and per-run sensitive-access records. Keep full JSON and Markdown within the evaluation job.
 
-Restrict the `whatifd-review` and `whatifd-doctrine` GitHub environments to protected base branches. Store the provider secrets in `whatifd-review` and the doctrine judge key as `WHATIFD_DOCTRINE_API_KEY` in `whatifd-doctrine`. Remove repository-level copies accessible to candidate workflows. The protected-base doctrine workflow publishes `whatifd/doctrine` on the exact candidate SHA. Keep the existing required check during rollout. Configure trusted required workflows or equivalent repository rules for enforcement where contributors can change workflows.
+Restrict the `whatifd-review` and `whatifd-doctrine` GitHub environments to protected base branches. Store the provider secrets in `whatifd-review` and the Claude reviewer key as `ANTHROPIC_API_KEY` in `whatifd-doctrine`. If upgrading from a repository with an existing `ANTHROPIC_API_KEY`, move it to the protected environment and remove the repository-level copy to keep it out of candidate workflows. The protected-base doctrine workflow publishes `whatifd/doctrine` on the exact candidate SHA. Keep the existing required check during rollout. Configure trusted required workflows or equivalent repository rules for enforcement where contributors can change workflows.
 
 ## Evidence required for Ship
 

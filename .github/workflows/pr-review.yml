@@ -86,7 +86,7 @@ jobs:
       - name: Run Claude doctrine review
         id: review
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.WHATIFD_DOCTRINE_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL || 'claude-haiku-4-5' }}
         run: |
           set -euo pipefail

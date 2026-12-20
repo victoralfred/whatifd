@@ -418,7 +418,7 @@ class DecisionConfig(BaseModel):
         allow_inf_nan=False,
         description="Maximum width of the reported descriptive median delta interval.",
     )
-    practical_delta_epsilon: float = Field(0.05, ge=0.0)
+    practical_delta_epsilon: float = Field(0.05, ge=0.0, allow_inf_nan=False)
 
 
 class ForensicAcknowledgment(BaseModel):

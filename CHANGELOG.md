@@ -21,6 +21,8 @@ change is called out under `### Changed (BREAKING)`.
 
 ### Fixed
 
+- Fork reports record completed-run timing, adapter and runner provenance, effective cache behavior, and judge metadata. Forensic runs can retain redacted decision inputs for offline verdict verification.
+- Fork publishes a unique, schema-validated report bundle with an integrity manifest. Explicit JSON and Markdown paths must be distinct, and the GitHub Action verifies the bundle before accepting a verdict.
 - Datadog exports retain records on a terminal page with `meta.page: null`. Invalid or interrupted pagination stops the run before replay with an actionable diagnostic.
 - `whatifd fork` enforces ingest, replay, score, and run deadlines. A timed-out process runner is reaped before another trace starts, and late Python callbacks cannot supply verdict evidence.
 - Claude doctrine review can inspect unchanged code at the pinned PR revision and requires a source reference for every published blocker.

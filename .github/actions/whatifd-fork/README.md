@@ -71,6 +71,7 @@ jobs:
 | `exit-code` | Raw exit code: `0` / `1` / `2`. |
 | `report-json` | Path to the emitted `ReportV01` JSON file. |
 | `report-md` | Path to the emitted Markdown verdict file. |
+| `bundle-dir` | Directory containing the validated reports and integrity manifest. |
 
 ## Permissions
 
@@ -109,10 +110,10 @@ production forks, follow GitHub's recommendation and switch each
 ## How path discovery + comment dedup work
 
 - **Report paths** come from `whatifd fork --print-paths` (#93): the CLI emits
-  a JSON object `{report_json, report_md, verdict}` on stdout, and the action
-  reads the exact written paths with `jq` — no glob+mtime guessing. On a setup
-  failure the CLI exits before writing a report and emits no JSON, so
-  `report_json`/`report_md` stay empty and the comment step is skipped.
+  a JSON object `{bundle_dir, report_json, report_md, verdict}` on stdout.
+  The action verifies the bundle with `whatifd verify-bundle` before exposing
+  paths or reporting a verdict. A missing or invalid bundle yields
+  Inconclusive with empty report outputs.
 - **Comment dedup** uses a hidden HTML marker `<!-- whatifd-fork -->` (#94):
   the action lists the PR's comments via `gh api`, finds the one whose body
   contains the marker, and PATCHes it in place (else creates a fresh one).
@@ -124,20 +125,17 @@ production forks, follow GitHub's recommendation and switch each
 ## What this Action does NOT do
 
 - **Upload `./reports/` as a workflow artifact.** The action emits
-  `report-json` and `report-md` as outputs (paths to the rendered
-  files) but does not call `actions/upload-artifact`. Operators who
-  want the JSON/Markdown available for download from the workflow
-  run UI should add an explicit upload step:
+  the reports and `bundle-dir` as outputs. To download the reports and
+  manifest together, add an upload step scoped to the current bundle.
+  This example uses `id: whatifd` on the evaluation step.
   ```yaml
   - uses: actions/upload-artifact@v4
-    if: always()
+    if: ${{ always() && steps.whatifd.outputs.bundle-dir != '' }}
     with:
       name: whatifd-report
-      path: reports/
+      path: ${{ steps.whatifd.outputs.bundle-dir }}
   ```
-  The `if: always()` makes the upload run even when the verdict
-  fails the workflow (the report is most useful precisely on
-  Don't Ship and Inconclusive verdicts).
+  Upload forensic bundles only to authorized destinations.
 - Manage adapter credentials. Set `LANGFUSE_*` / `ANTHROPIC_API_KEY` in
   the workflow's `env:` from your repo secrets.
 - Install whatifd. Use a separate `pip install` step (see usage example);

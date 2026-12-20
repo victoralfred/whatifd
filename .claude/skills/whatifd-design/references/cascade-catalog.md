@@ -22,6 +22,14 @@ Format per entry:
 
 ## Open cascades (must resolve before schema freeze)
 
+### Audit W13/W14 — run provenance and report publication
+
+**Run provenance** Resolve policy and floor once for execution and projection. Record elapsed time through runner teardown, relevant installed package versions, the adapter-declared judge identity, and a fingerprint of the resolved runner entry point or OCI image. `fork` reports its effective scorer cache as off and discloses unsupported explicit cache modes. The callback's rendered prompt is unavailable.
+
+**Governed evidence** Both forensic affirmations authorize retention of ordered run-local observations, paired deltas, and failure codes. The snapshot commitment uses a fresh run-local key. Offline verification checks artifact integrity and reconstructs the decision from the retained outcomes, floor, and policy. Source selection and provider measurements remain upstream inputs.
+
+**Publication** Stage and validate the report, Markdown, manifest, and optional evidence in a private directory before publishing it with a directory rename. Explicit output paths remain supported and replacements are rolled back on publication failure. The GitHub Action verifies the bundle before reporting the verdict. The generated v0.2 schema accepts integral values in JSON number unions.
+
 ### Audit W11/W12 — complete Datadog snapshots and bounded execution
 
 **Datadog snapshots** Accept absent or null terminal page metadata, preserving the final page. Repeated cursors, invalid envelopes, provider timeouts, and exhausted page budgets stop ingestion before replay. Provider diagnostics use fixed reasons and HTTP status codes.

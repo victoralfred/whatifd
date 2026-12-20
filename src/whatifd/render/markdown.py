@@ -85,7 +85,7 @@ if TYPE_CHECKING:
     from whatifd.types.statistical import MethodologyDisclosure
 
 
-def render_full_report(report: ReportV01) -> str:
+def render_full_report(report: ReportV01, *, manifest_href: str = "manifest.json") -> str:
     """Return the full Markdown report for `report`.
 
     Pure function over the typed wire shape. Output is a complete
@@ -143,7 +143,7 @@ def render_full_report(report: ReportV01) -> str:
 
     sections.append(_suggested_next_steps_section(report))
     sections.append(_methodology_section(report.methodology))
-    sections.append(_manifest_pointer())
+    sections.append(_manifest_pointer(manifest_href))
 
     # Join sections with blank-line separators; strip trailing
     # whitespace; ensure exactly one trailing newline.
@@ -377,11 +377,12 @@ def _methodology_section(m: MethodologyDisclosure) -> list[str]:
         ),
         f"- Practical delta: {e.practical_delta} ({e.practical_delta_source})",
         f"- Reliability state: {reliability}",
+        *(f"- Limitation: {item}" for item in m.limitations),
     ]
 
 
-def _manifest_pointer() -> list[str]:
-    return ["[Manifest →](manifest.json)"]
+def _manifest_pointer(href: str) -> list[str]:
+    return [f"[Manifest →]({href})"]
 
 
 # ---------------------------------------------------------------------------

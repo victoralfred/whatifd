@@ -11,12 +11,14 @@ end-to-end, not just compiles.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import textwrap
 import types
 from pathlib import Path
 from threading import Event
+from time import sleep
 
 import pytest
 import yaml
@@ -218,7 +220,10 @@ def test_fork_applies_tag_filter_before_limit_and_floor(
     ]
     for i, trace in enumerate(traces):
         trace.metadata["tags"] = ["fixture-match" if i >= 6 else "other"]
-    source = types.SimpleNamespace(iter_traces=lambda: iter(traces))
+    source = types.SimpleNamespace(
+        iter_traces=lambda: iter(traces),
+        adapter_metadata=StubTraceSource([]).adapter_metadata,
+    )
     monkeypatch.setattr(whatifd.adapters, "build_trace_source", lambda _cfg: source)
 
     cfg_path = _write_config(tmp_path)
@@ -260,7 +265,10 @@ def test_fork_aborts_over_budget_source_before_replay(
     monkeypatch.setattr(
         whatifd.adapters,
         "build_trace_source",
-        lambda _cfg: types.SimpleNamespace(iter_traces=traces),
+        lambda _cfg: types.SimpleNamespace(
+            iter_traces=traces,
+            adapter_metadata=StubTraceSource([]).adapter_metadata,
+        ),
     )
     monkeypatch.setattr(sys.modules[_RUNNER_FIXTURE_MODULE], "run", run)
     cfg_path = _write_config(tmp_path)
@@ -375,11 +383,8 @@ def test_whatif_fork_e2e_setup_failure_no_traces(
     # Artifacts written to ./reports/.
     reports_dir = tmp_path / "reports"
     assert reports_dir.is_dir()
-    artifacts = sorted(reports_dir.iterdir())
-    md_files = [p for p in artifacts if p.suffix == ".md"]
-    json_files = [p for p in artifacts if p.suffix == ".json"]
-    assert md_files, artifacts
-    assert json_files, artifacts
+    (bundle,) = tuple(reports_dir.iterdir())
+    assert {path.name for path in bundle.iterdir()} == {"report.json", "report.md", "manifest.json"}
 
 
 def test_whatif_fork_e2e_filesystem_write_failure_no_stack_trace(
@@ -484,6 +489,8 @@ def test_whatif_fork_e2e_print_paths_emits_json_only(
     # The last non-empty stdout line is the JSON object.
     line = [ln for ln in combined.splitlines() if ln.strip()][-1]
     payload = json.loads(line)
+    bundle_dir = Path(payload.pop("bundle_dir"))
+    assert (bundle_dir / "manifest.json").is_file()
     assert payload == {
         "report_json": str(out_json),
         "report_md": str(out_md),
@@ -494,8 +501,7 @@ def test_whatif_fork_e2e_print_paths_emits_json_only(
 def test_whatif_fork_e2e_print_paths_default_locations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """--print-paths works with the dated defaults too (no --output-* flags):
-    the emitted paths point at ./reports/whatifd-fork-<date>.{json,md}."""
+    """Without overrides, the published paths point into one complete run directory."""
     import json
 
     monkeypatch.chdir(tmp_path)
@@ -508,8 +514,147 @@ def test_whatif_fork_e2e_print_paths_default_locations(
     assert payload["report_json"].endswith(".json")
     assert payload["report_md"].endswith(".md")
     assert "reports/whatifd-fork-" in payload["report_json"]
+    assert Path(payload["report_json"]).parent == Path(payload["bundle_dir"])
     # And the file the JSON names actually exists.
     assert Path(payload["report_json"]).is_file()
+
+
+def test_fork_reports_executed_judge_and_verifies_forensic_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("whatifd_inspect_ai")
+    monkeypatch.chdir(tmp_path)
+    specimens = [
+        StubTraceSpec(f"PRIVATE_ID_{i}", "PRIVATE_ORIGINAL_INPUT", "original", cohort="baseline")
+        for i in range(80)
+    ]
+    monkeypatch.setattr(
+        whatifd.adapters, "build_trace_source", lambda _: StubTraceSource(specimens)
+    )
+    calls = []
+
+    def score(case):
+        if not calls:
+            sleep(0.035)
+        calls.append(case.trace_id)
+        return types.SimpleNamespace(value=0.125, explanation="PRIVATE_JUDGE_REASON")
+
+    monkeypatch.setattr(sys.modules[_RUNNER_FIXTURE_MODULE], "score", score, raising=False)
+    cfg_path = _write_config(tmp_path)
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    cfg["experiment_shape"] = "regression_check"
+    cfg["selection"] = {"baseline_cohort": {"limit": 80}}
+    cfg["decision"] = {"practical_delta_epsilon": 0.0509}
+    cfg["scorer"] = {
+        "adapter": "inspect_ai",
+        "score_fn": f"python:{_RUNNER_FIXTURE_MODULE}:score",
+        "judge_provider": "offline-fixture",
+        "judge_model_id": "fixture-model",
+        "judge_model_snapshot": "fixture-snapshot",
+        "rubric_id": "fixture-rubric",
+        "rubric_text": "PRIVATE_RUBRIC_TEXT",
+        "cache_mode": "on",
+    }
+    cfg["reporting"] = {
+        "profile": "forensic",
+        "forensic_acknowledgment": {
+            "accepted_by": "fixture",
+            "accepted_at": "2026-12-20T00:00:00Z",
+            "reason": "verify the audit bundle",
+        },
+    }
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    runner = CliRunner()
+    result = runner.invoke(
+        app, ["fork", "--config", str(cfg_path), "--profile", "forensic", "--print-paths"]
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    paths = json.loads(result.stdout)
+    directory = Path(paths["bundle_dir"])
+    report = json.loads(Path(paths["report_json"]).read_bytes())
+    methodology = report["methodology"]
+    judge = methodology["judge"]
+    assert len(calls) == 80
+    assert report["runtime"]["duration_ms"] >= 35
+    assert report["runtime"]["started_at"] < report["runtime"]["finished_at"]
+    assert "whatifd" in report["runtime"]["environment"]["dependencies"]
+    assert judge["judge_provider"] == "offline-fixture"
+    assert judge["judge_model"] == "fixture-model"
+    assert judge["judge_model_version"] == "fixture-snapshot"
+    assert len(judge["rubric_hash"]) == 64
+    assert judge["rendered_prompt_hash"] == "unavailable"
+    assert judge["scorer_cache_enabled"] is False
+    assert judge["scorer_cache_mode"] == report["cache_summary"]["mode"] == "off"
+    assert any("scorer.cache_mode=on" in item for item in methodology["limitations"])
+    assert methodology["cohorts"] == ["baseline"]
+    assert all(item.startswith("baseline.") for item in methodology["primary_endpoints"])
+    assert methodology["effect_size"]["practical_delta"] == "0.0509"
+
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    evidence_path = directory / "evidence.json"
+    evidence = json.loads(evidence_path.read_bytes())
+    assert manifest["requested_scorer_cache_mode"] == "on"
+    assert len(manifest["snapshot_commitment"]) == 64
+    assert manifest["runner"]["fingerprint_scope"] == "python_module"
+    assert len(manifest["runner"]["sha256"]) == 64
+    assert evidence["evaluation_complete"]
+    assert evidence["observations"][0]["sequence"] == 1
+    assert evidence["observations"][-1]["sequence"] == 80
+    for path in directory.iterdir():
+        assert b"PRIVATE_" not in path.read_bytes()
+    verify = runner.invoke(
+        app, ["verify-bundle", "--expected-verdict", "ship", "--", str(directory)]
+    )
+    assert verify.exit_code == 0, (verify.output, verify.exception)
+
+    # Even if the manifest digest is updated, the altered evidence must
+    # reproduce the published decision and counts during offline verification.
+    evidence["observations"][0]["delta"] = -0.75
+    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+    manifest["sha256"]["evidence.json"] = hashlib.sha256(evidence_path.read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    verify = runner.invoke(app, ["verify-bundle", str(directory)])
+    assert verify.exit_code == 2, verify.output
+    assert "do not reproduce" in verify.output
+
+
+@pytest.mark.parametrize("alias", ["same", "relative", "symlink", "hardlink"])
+def test_fork_rejects_aliased_paths_before_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alias: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    cfg_path = _write_config(tmp_path)
+    original = tmp_path / "existing.json"
+    original.write_text("previous report", encoding="utf-8")
+    if alias == "same":
+        other = original
+    elif alias == "relative":
+        other = Path(original.name)
+    else:
+        other = tmp_path / "alias.md"
+        if alias == "symlink":
+            other.symlink_to(original)
+        else:
+            other.hardlink_to(original)
+    result = CliRunner().invoke(
+        app,
+        [
+            "fork",
+            "--config",
+            str(cfg_path),
+            "--output-json",
+            str(original),
+            "--output-md",
+            str(other),
+            "--print-paths",
+        ],
+    )
+    assert result.exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
+    assert not result.stdout.strip()
+    assert original.read_text() == "previous report"
+    assert other.read_text() == "previous report"
+    assert not list(tmp_path.glob("whatifd-fork-*"))
 
 
 def test_whatif_fork_e2e_experiment_shape_threaded_to_report(
@@ -560,7 +705,7 @@ def test_whatif_fork_e2e_experiment_shape_threaded_to_report(
     # Read the emitted JSON report and assert the experiment_shape
     # field made it through CLI → cfg → manifest → pipeline →
     # projection → wire shape.
-    json_files = sorted((tmp_path / "reports").glob("*.json"))
+    json_files = sorted((tmp_path / "reports").glob("*/report.json"))
     assert json_files, "no JSON report emitted"
     report = json.loads(json_files[-1].read_text(encoding="utf-8"))
     assert report["experiment_shape"] == "regression_check"
@@ -579,7 +724,7 @@ def test_whatif_fork_e2e_default_experiment_shape_is_failure_rescue(
     result = runner.invoke(app, ["fork", "--config", str(cfg_path)])
     assert result.exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
 
-    json_files = sorted((tmp_path / "reports").glob("*.json"))
+    json_files = sorted((tmp_path / "reports").glob("*/report.json"))
     assert json_files
     report = json.loads(json_files[-1].read_text(encoding="utf-8"))
     assert report["experiment_shape"] == "failure_rescue"

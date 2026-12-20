@@ -19,6 +19,10 @@ runner. The structural pins catch the most common refactor regressions
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
+import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, TypedDict, cast
@@ -195,7 +199,7 @@ class TestOutputs:
 
     @pytest.mark.parametrize(
         "name",
-        ["verdict", "exit-code", "report-json", "report-md"],
+        ["verdict", "exit-code", "report-json", "report-md", "bundle-dir"],
     )
     def test_output_present(self, action: ActionYmlData, name: str) -> None:
         outputs = action["outputs"]
@@ -266,6 +270,61 @@ class TestPrintPathsPathDiscovery:
         assert "report_json=" in run and "report_md=" in run, (
             "fork step must export report_json / report_md to GITHUB_OUTPUT."
         )
+
+    @pytest.mark.parametrize(
+        ("has_paths", "verification_status", "expected"),
+        [(False, 0, "2"), (True, 2, "2"), (True, 0, "0")],
+    )
+    def test_ship_requires_a_verified_complete_bundle(
+        self,
+        action: ActionYmlData,
+        tmp_path: Path,
+        has_paths: bool,
+        verification_status: int,
+        expected: str,
+    ) -> None:
+        if shutil.which("bash") is None or shutil.which("jq") is None:
+            pytest.skip("Bash and jq are required to exercise the fork step.")
+        directory = "reports/whatifd-fork-" + "a" * 32
+        paths = {
+            "bundle_dir": directory,
+            "report_json": f"{directory}/report.json",
+            "report_md": f"{directory}/report.md",
+            "verdict": "ship",
+        }
+        output = tmp_path / "github-output"
+        mock_cli = """
+whatifd() {
+    case "$1" in
+        fork) printf '%s\n' "$MOCK_PATHS" ;;
+        verify-bundle)
+            test "$2 $3 $4 $5" = "--expected-verdict ship -- $MOCK_DIRECTORY" || return 9
+            return "$MOCK_STATUS"
+            ;;
+        *) return 9 ;;
+    esac
+}
+"""
+        subprocess.run(
+            ["bash", "-c", mock_cli + _step_by_id(action, "fork")["run"]],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "MOCK_PATHS": json.dumps(paths) if has_paths else "",
+                "MOCK_DIRECTORY": directory,
+                "MOCK_STATUS": str(verification_status),
+                "WHATIFD_CONFIG": "fixture.yml",
+                "WHATIFD_PROFILE": "",
+                "GITHUB_OUTPUT": str(output),
+            },
+            check=True,
+            capture_output=True,
+        )
+        values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        assert values["exit_code"] == expected
+        assert values["verdict"] == ("ship" if expected == "0" else "inconclusive")
+        for key in ("bundle_dir", "report_json", "report_md"):
+            assert values[key] == (paths[key] if expected == "0" else "")
 
 
 class TestStepGuards:

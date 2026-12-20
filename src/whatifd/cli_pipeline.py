@@ -58,6 +58,7 @@ if TYPE_CHECKING:
 
     from whatifd.adapters.protocols import RawTrace, Scorer
     from whatifd.config import ChangeConfig
+    from whatifd.report.run_provenance import JudgeObservations
     from whatifd.runner_loader import LoadedRunner
 
 
@@ -82,6 +83,7 @@ def build_delta_fn(
     replay_timeout_seconds: float,
     score_timeout_seconds: float = 30.0,
     run_deadline: Deadline | None = None,
+    judge_observations: JudgeObservations | None = None,
 ) -> Callable[[RawTrace], float]:
     """Build a per-trace `delta_fn` for `run_pipeline`.
 
@@ -240,6 +242,8 @@ def build_delta_fn(
             raise _ScorerUnavailableError(exc) from exc
         if not isinstance(judge, JudgeResult):
             raise _ScorerStructuralError(message="Scorer did not return a JudgeResult.")
+        if judge_observations is not None:
+            judge_observations.record(judge)
         if judge.score is None:
             # Cardinal #1: structural scorer failure. The rationale
             # is Sensitive[str]; surface its classification only

@@ -16,18 +16,16 @@ conclusion (verdict cannot ship without it).
 The blocks_all severity forces Inconclusive. Per V0_1_DECISION_RECORD §6,
 v0.1 has no `--accept-no-ci` escape hatch: CI unavailability is treated
 as a policy concern severe enough (blocks_all) to force Inconclusive.
-The policy lever for accepting wider CIs is `policy.max_ci_width` (read
-by the deferred `ci_meaningful` policy-quality check, not this guard;
-see cascade-catalog "ci_meaningful policy-guard wiring").
+The separate `max_ci_width` policy assesses the precision of available
+descriptive median intervals.
 
 Precondition: a cohort named in `policy.required_cohorts` exists in
 `cohort_results`. Missing cohorts are the floor's
 `required_cohort_present` rule, not this guard's concern.
 
-The `derived_from_failures` field on the emitted finding is left
-empty here. Phase 2.6 / projection layer threads the matching failure
-record IDs in once the failure-record collection is plumbed end-to-end;
-the cascade catalog tracks that wiring.
+An interval can be unavailable simply because the sample is small.
+The finding carries the cohort and CI reason. Trace-level failures
+are linked from the cohort observation accounting.
 """
 
 from __future__ import annotations
@@ -38,12 +36,6 @@ from whatifd.decision.finding_codes import make_decision_finding
 from whatifd.types.cohort import CohortResult
 from whatifd.types.finding import DecisionFinding
 from whatifd.types.policy import DecisionPolicy
-
-# Placeholder for `derived_from_failures` until Phase 2.6 plumbs real
-# failure-record IDs through the verdict pipeline. Exported (single
-# underscore) so tests can lock it; once Phase 2.6 lands, the test
-# that asserts this constant flips and the constant is removed.
-_PHASE_2_6_PLACEHOLDER = "pending_phase_2_6_plumbing"
 
 
 def ci_availability_guard(
@@ -82,12 +74,6 @@ def ci_availability_guard(
                 "ci_unavailable_for_required_cohort",
                 message=(f"CI unavailable for required cohort {cohort.name!r}: {reason}"),
                 details={"cohort": cohort.name, "reason": reason},
-                # TODO(phase-2.6c): replace this placeholder with the
-                # real failure-record IDs once Phase 2.6 plumbs failure
-                # records end-to-end through the verdict pipeline. See
-                # cascade-catalog "Phase 2.5 deferred guards" → bullet 4.
-                # The constant string makes this grep-discoverable.
-                derived_from_failures=[_PHASE_2_6_PLACEHOLDER],
             )
         )
     return findings

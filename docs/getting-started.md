@@ -48,6 +48,14 @@ selection:
 
 Programmatic callers can supply `selection=SelectionConfig(...)`. With `selection` omitted, `run_pipeline` treats the incoming iterator as an already selected source.
 
+## Evidence required for Ship
+
+The decision uses one-sided [exact binomial bounds](https://www.itl.nist.gov/div898/software/dataplot/refman2/auxillar/exacbino.htm) with a 5% family-wise error budget split across declared endpoints. The upper bound on the baseline regression rate must meet `decision.max_baseline_regression_ratio`. For failure-rescue runs, the lower bound on the improvement rate must meet `decision.min_failure_improvement_ratio`. A separate baseline endpoint caps severe regressions at 5%, where a severe regression is a paired delta of −0.50 or lower. These rates assume representative, independent paired traces.
+
+An otherwise passing run becomes Inconclusive when its endpoint bounds miss policy. With the default tolerances and zero baseline losses or missing scores, the severe endpoint needs at least 72 baseline pairs for `regression_check` or 80 for `failure_rescue`. Those are best-case minimums. Set the baseline selection cap accordingly. The bootstrapped median interval is descriptive, and `decision.max_ci_width` optionally limits its reported width.
+
+Each selected trace contributes to the denominator. A missing baseline outcome is treated as a loss in both baseline bounds, and a missing failure-cohort outcome contributes no improvement. More than 10% missing or unclassified outcomes in an endpoint cohort makes the run Inconclusive. Reports give the worst-case rates, replay and score counts, and links to the failures responsible for missing observations.
+
 ## Minimal example (programmatic, works today)
 
 This script runs the pipeline end-to-end against the in-tree synthetic stub adapter, with a deterministic `delta_fn`. It produces a Ship verdict on this fixture and writes the JSON report.
@@ -94,7 +102,7 @@ def build_source() -> StubTraceSource:
             original_response=f"baseline response {i}",
             cohort="baseline",
         )
-        for i in range(20)
+        for i in range(80)
     ]
     return StubTraceSource(specs=[*failures, *baselines])
 
@@ -105,7 +113,7 @@ def delta_fn(rt: RawTrace) -> float:
     reproducible without an LLM provider."""
     if rt.cohort == "failure":
         idx = int(rt.trace_id.split("-")[1])
-        return 0.20 if idx < 14 else 0.0
+        return 0.20 if idx < 18 else 0.0
     return 0.01
 
 

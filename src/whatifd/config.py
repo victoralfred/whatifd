@@ -386,7 +386,12 @@ class DecisionConfig(BaseModel):
     require_baseline: bool = True
     max_baseline_regression_ratio: float = Field(0.10, ge=0.0, le=1.0)
     min_failure_improvement_ratio: float = Field(0.50, ge=0.0, le=1.0)
-    max_ci_width: float | None = Field(None, ge=0.0)
+    max_ci_width: float | None = Field(
+        None,
+        ge=0.0,
+        allow_inf_nan=False,
+        description="Maximum width of the reported descriptive median delta interval.",
+    )
     practical_delta_epsilon: float = Field(0.05, ge=0.0)
 
 

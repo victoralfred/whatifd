@@ -175,8 +175,8 @@ def _idx(trace_id: str) -> int:
 def scenario_clean_ship() -> IntegrationFixture:
     """Walkthrough scenario 1 — Clean Ship.
 
-    Failure cohort: 20 traces, 14 improved (delta > epsilon),
-    6 unchanged. Baseline cohort: 20 traces, all near-zero delta.
+    Failure cohort: 20 traces, 18 improved and two unchanged.
+    Baseline cohort: 80 traces, all near-zero delta.
     """
     failures = [
         StubTraceSpec(
@@ -194,16 +194,16 @@ def scenario_clean_ship() -> IntegrationFixture:
             original_response=f"baseline response {i}",
             cohort="baseline",
         )
-        for i in range(20)
+        for i in range(80)
     ]
     source = StubTraceSource(specs=[*failures, *baselines])
 
     def delta_fn(rt: RawTrace) -> float:
-        # Failure cohort: 14 of 20 improved by 0.20; 6 unchanged at 0.0.
+        # Failure cohort: 18 of 20 improved by 0.20; two unchanged at 0.0.
         # Baseline cohort: all near-zero (0.01 — under epsilon=0.05).
         if rt.cohort == "failure":
             idx = int(rt.trace_id.split("-")[1])
-            return 0.20 if idx < 14 else 0.0
+            return 0.20 if idx < 18 else 0.0
         return 0.01
 
     floor = TrustFloor()

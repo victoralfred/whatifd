@@ -17,7 +17,7 @@ from whatifd.types.verdict import DontShip, Inconclusive, Ship
 def _passing_failure_cohort(
     *,
     median_delta: str = "0.310",
-    improved: int = 8,
+    improved: int = 18,
     unchanged: int = 2,
     regressed: int = 0,
 ) -> CohortResult:
@@ -43,7 +43,7 @@ def _passing_failure_cohort(
 def _passing_baseline_cohort(
     *,
     improved: int = 2,
-    unchanged: int = 8,
+    unchanged: int = 78,
     regressed: int = 0,
     ci_computable: bool = True,
 ) -> CohortResult:
@@ -403,10 +403,12 @@ class TestRegressionCheckShape:
             experiment_shape="regression_check",
         )
         assert isinstance(verdict, Ship)
-        # Findings list is empty: improvement_observation_guard is
-        # excluded from _REGRESSION_CHECK_GUARDS so no info-finding
-        # appears here either.
-        assert verdict.findings == []
+        assert {
+            f.details["endpoint"] for f in verdict.findings if f.code == "endpoint_rate_bound"
+        } == {
+            "regression",
+            "severe regression",
+        }
 
     def test_baseline_regression_produces_dont_ship(self) -> None:
         # 30% baseline regression > policy.max_baseline_regression_ratio

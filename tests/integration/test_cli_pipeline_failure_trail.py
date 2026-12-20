@@ -143,8 +143,30 @@ def test_structured_trail_through_run_pipeline() -> None:
     )
 
     assert {(f.details.get("exc_type"), f.code) for f in report.failures} == {
-        ("_ReplayStageError", "scorer_unavailable"),
+        ("_ReplayStageError", "runner_exception"),
         ("_ScorerStructuralError", "scorer_invalid_output"),
+    }
+    cohorts = {c.name: c for c in report.cohort_results}
+    assert (
+        cohorts["failure"].selected,
+        cohorts["failure"].replayed,
+        cohorts["failure"].scored,
+    ) == (
+        6,
+        3,
+        0,
+    )
+    assert (cohorts["baseline"].replayed, cohorts["baseline"].scored) == (5, 0)
+    findings = {
+        f.details["cohort"]: f
+        for f in report.decision_findings
+        if f.code == "cohort_observation_accounting"
+    }
+    failure_accounting = findings["failure"]
+    assert failure_accounting.details["replay_failed"] == 3
+    assert failure_accounting.details["score_failed"] == 3
+    assert set(failure_accounting.derived_from_failures) == {
+        f.id for f in report.failures if f.details["cohort"] == "failure"
     }
 
 
@@ -206,6 +228,8 @@ def test_replay_stage_error_replay_code_reaches_failure_record() -> None:
         f for f in report.failures if f.details.get("exc_type") == "_ReplayStageError"
     ]
     assert replay_failures, [f.details for f in report.failures]
+    assert {(f.stage, f.code) for f in replay_failures} == {("replay", "runner_exception")}
+    assert {f.details["exception_type"] for f in replay_failures} == {"RuntimeError"}
     # Cardinal #1: the kernel's ReplayFailure.code reaches the
     # report as a STRUCTURED FIELD via details["replay_code"] —
     # NOT via string-extraction from the message. The pipeline's

@@ -49,13 +49,12 @@ class TestCleanShipScenario:
         cohorts = {c.name: c for c in report.cohort_results}
         assert cohorts["failure"].selected == 20
         assert cohorts["failure"].scored == 20
-        assert cohorts["failure"].improved_count == 14
-        assert cohorts["failure"].unchanged_count == 6
+        assert cohorts["failure"].improved_count == 18
+        assert cohorts["failure"].unchanged_count == 2
         assert cohorts["failure"].regressed_count == 0
-        assert cohorts["baseline"].selected == 20
+        assert cohorts["baseline"].selected == 80
         assert cohorts["baseline"].regressed_count == 0
-        # All 20 baseline deltas are 0.01 < epsilon=0.05 — unchanged.
-        assert cohorts["baseline"].unchanged_count == 20
+        assert cohorts["baseline"].unchanged_count == 80
 
     def test_floor_passed_on_required_cohorts(self, report: ReportV01) -> None:
         for c in report.cohort_results:
@@ -97,7 +96,7 @@ class TestPipelineFailurePaths:
         cohort = next(cohort for cohort in report.cohort_results if cohort.name == "failure")
         assert cohort.selected == 20
         assert cohort.scored == 19
-        assert cohort.unchanged_count == 6
+        assert cohort.unchanged_count == 2
 
     def test_delta_fn_exception_recorded_as_failure(self) -> None:
         # delta_fn raises on one specific trace; that trace lands in
@@ -157,4 +156,4 @@ class TestPipelineFailurePaths:
         # Every trace produced a FailureRecord; cohorts have 0 scored
         # so the floor blocks → Inconclusive.
         assert report.verdict_state == "inconclusive"
-        assert len(report.failures) == 40
+        assert len(report.failures) == sum(c.selected for c in report.cohort_results)

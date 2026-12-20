@@ -41,7 +41,7 @@ class TestPipelineCallsBootstrap:
         # min_scored_per_required_cohort threshold and produce a
         # non-degenerate bootstrap distribution.
         deltas = [0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5]
-        bucket = _CohortBuckets(name="failure", selected=10, deltas=tuple(deltas))
+        bucket = _CohortBuckets(name="failure", selected=10, replayed=10, deltas=tuple(deltas))
         floor = TrustFloor()
         policy = DecisionPolicy()
 
@@ -82,7 +82,7 @@ class TestSampleTooSmallBranch:
     def test_below_floor_emits_unavailable_reason(self) -> None:
         # TrustFloor.min_scored_per_required_cohort defaults to 5;
         # 3 deltas is structurally below that floor.
-        bucket = _CohortBuckets(name="failure", selected=3, deltas=(0.1, 0.2, 0.3))
+        bucket = _CohortBuckets(name="failure", selected=3, replayed=3, deltas=(0.1, 0.2, 0.3))
         result = _cohort_result_from_bucket(bucket, policy=DecisionPolicy(), floor=TrustFloor())
         assert result.ci_computable is False
         assert result.ci_unavailable_reason == "sample_too_small"
@@ -97,7 +97,7 @@ class TestSampleTooSmallBranch:
         floor = TrustFloor()
         n = floor.min_scored_per_required_cohort
         deltas = tuple(0.1 * (i + 1) for i in range(n))
-        bucket = _CohortBuckets(name="failure", selected=n, deltas=deltas)
+        bucket = _CohortBuckets(name="failure", selected=n, replayed=n, deltas=deltas)
         result = _cohort_result_from_bucket(bucket, policy=DecisionPolicy(), floor=floor)
         assert result.ci_computable is True
         assert result.ci_unavailable_reason is None
@@ -112,8 +112,8 @@ class TestDeterminismOfPipelineOutput:
 
     def test_same_input_produces_byte_identical_cohort_result(self) -> None:
         deltas = (0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5)
-        bucket_a = _CohortBuckets(name="failure", selected=10, deltas=deltas)
-        bucket_b = _CohortBuckets(name="failure", selected=10, deltas=deltas)
+        bucket_a = _CohortBuckets(name="failure", selected=10, replayed=10, deltas=deltas)
+        bucket_b = _CohortBuckets(name="failure", selected=10, replayed=10, deltas=deltas)
         a = _cohort_result_from_bucket(bucket_a, policy=DecisionPolicy(), floor=TrustFloor())
         b = _cohort_result_from_bucket(bucket_b, policy=DecisionPolicy(), floor=TrustFloor())
         # Frozen dataclass equality covers every field (median,

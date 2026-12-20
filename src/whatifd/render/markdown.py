@@ -110,6 +110,32 @@ def render_full_report(report: ReportV01) -> str:
     if selection_messages:
         sections.append(["## Cohort selection", "", *selection_messages])
 
+    accounting_messages = [
+        f"- {finding.message}"
+        for finding in report.decision_findings
+        if finding.code == "cohort_observation_accounting"
+    ]
+    if accounting_messages:
+        sections.append(["## Observation accounting", "", *accounting_messages])
+
+    rate_messages = [
+        f"- {finding.message}"
+        for finding in report.decision_findings
+        if finding.code == "endpoint_rate_bound"
+    ]
+    if rate_messages:
+        sections.append(
+            [
+                "## Release endpoint bounds",
+                "",
+                "Exact binomial bounds assume representative, independent paired traces and "
+                "assign adverse outcomes to missing scores. The median delta intervals in the "
+                "cohort table are descriptive.",
+                "",
+                *rate_messages,
+            ]
+        )
+
     sections.append(_suggested_next_steps_section(report))
     sections.append(_methodology_section(report.methodology))
     sections.append(_manifest_pointer())

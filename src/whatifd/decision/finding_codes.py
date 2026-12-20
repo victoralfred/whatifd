@@ -75,6 +75,20 @@ class FindingCodeSpec:
 
 _REGISTRY_BUILDER: dict[str, FindingCodeSpec] = {
     # ----- info severity (no verdict impact) ------------------------------
+    "endpoint_rate_bound": FindingCodeSpec(
+        severity="info",
+        message_template="{cohort} {endpoint} rate bound is {bound}",
+        required_details=("cohort", "endpoint", "bound"),
+        derived_from_failures_expectation="never",
+        description="One-sided exact binomial evidence with adverse missing outcomes.",
+    ),
+    "cohort_observation_accounting": FindingCodeSpec(
+        severity="info",
+        message_template="{cohort} scored {scored} of {selected} selected traces",
+        required_details=("cohort", "scored", "selected"),
+        derived_from_failures_expectation="sometimes",
+        description="Selected outcomes partitioned by completed stage, linked to trace failures.",
+    ),
     "cohort_selection_applied": FindingCodeSpec(
         severity="info",
         message_template="{cohort}: selected {selected} of {matched} matching traces by {method}",
@@ -115,6 +129,23 @@ _REGISTRY_BUILDER: dict[str, FindingCodeSpec] = {
         ),
     ),
     # ----- blocks_ship severity (DontShip) --------------------------------
+    "median_ci_too_wide": FindingCodeSpec(
+        severity="blocks_ship",
+        message_template="{cohort} median delta interval width {width} exceeds {threshold}",
+        required_details=("cohort", "width", "threshold"),
+        derived_from_failures_expectation="never",
+        description="The descriptive median interval did not meet the configured precision target.",
+    ),
+    "severe_regression_above_limit": FindingCodeSpec(
+        severity="blocks_ship",
+        message_template=(
+            "{events} of {selected} selected {cohort} traces had severe regressions "
+            "against a threshold of {threshold}"
+        ),
+        required_details=("cohort", "events", "selected", "threshold"),
+        derived_from_failures_expectation="never",
+        description="Known severe losses exceed policy even if every missing outcome is benign.",
+    ),
     "baseline_regression_above_threshold": FindingCodeSpec(
         severity="blocks_ship",
         message_template=("baseline regression rate {observed} exceeds threshold {threshold}"),
@@ -151,6 +182,30 @@ _REGISTRY_BUILDER: dict[str, FindingCodeSpec] = {
         ),
     ),
     # ----- blocks_all severity (Inconclusive) -----------------------------
+    "endpoint_bound_not_met": FindingCodeSpec(
+        severity="blocks_all",
+        message_template="{cohort} {endpoint} bound {bound} did not meet {threshold}",
+        required_details=("cohort", "endpoint", "bound", "threshold"),
+        derived_from_failures_expectation="never",
+        description="An otherwise eligible run lacks sufficient evidence to clear an endpoint.",
+    ),
+    "endpoint_evidence_unavailable": FindingCodeSpec(
+        severity="blocks_all",
+        message_template="{cohort} has no selected evidence for a declared release endpoint",
+        required_details=("cohort",),
+        derived_from_failures_expectation="never",
+        description="A required or explicitly declared endpoint cannot be evaluated.",
+    ),
+    "endpoint_missingness_above_limit": FindingCodeSpec(
+        severity="blocks_all",
+        message_template=(
+            "{cohort} has {missing}/{selected} missing or unclassified outcomes "
+            "against a limit of {max_missing_ratio}"
+        ),
+        required_details=("cohort", "missing", "selected", "max_missing_ratio"),
+        derived_from_failures_expectation="never",
+        description="The fraction of missing observations exceeds the declared ceiling.",
+    ),
     "selection_scan_limit_exceeded": FindingCodeSpec(
         severity="blocks_all",
         message_template="source snapshot exceeded selection.max_source_traces ({limit})",
@@ -182,7 +237,7 @@ _REGISTRY_BUILDER: dict[str, FindingCodeSpec] = {
         severity="blocks_all",
         message_template=("CI unavailable for required cohort {cohort}: {reason}"),
         required_details=("cohort", "reason"),
-        derived_from_failures_expectation="always",
+        derived_from_failures_expectation="sometimes",
         description=(
             "Confidence interval could not be computed for a required "
             "cohort (sample too small, zero variance, computation failed). "

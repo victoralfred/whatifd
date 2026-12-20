@@ -120,15 +120,16 @@ class TestRegistryShape:
 
 
 class TestSeveritySemantics:
-    # Documented exception: blocks_all codes whose Inconclusive-driving
-    # evidence is a *floor rule* (FloorFailure), not a FailureRecord. For
-    # these, `derived_from_failures` is legitimately empty — the operational
-    # evidence is the trust-floor failure (cardinal #2), and the finding is
-    # the cardinal-#8 disclosure layer that surfaces it on the wire. The
-    # "Inconclusive without evidence" bypass this test guards against cannot
-    # occur, because the floor itself forces Inconclusive before the finding
-    # severity is ever consulted.
-    _FLOOR_DERIVED_BLOCKS_ALL = frozenset({"required_cohort_absent"})
+    # These findings carry sufficient floor or quantitative evidence in
+    # their own details. Operational findings still require failure links.
+    _EVIDENCE_DERIVED_BLOCKS_ALL = frozenset(
+        {
+            "required_cohort_absent",
+            "endpoint_evidence_unavailable",
+            "endpoint_bound_not_met",
+            "endpoint_missingness_above_limit",
+        }
+    )
 
     def test_blocks_all_codes_expect_failure_derivation(self) -> None:
         # blocks_all findings represent operational catastrophes (cache
@@ -139,23 +140,20 @@ class TestSeveritySemantics:
         # codes (see `_FLOOR_DERIVED_BLOCKS_ALL`), whose evidence is a
         # FloorFailure rather than a FailureRecord.
         for code, spec in FINDING_CODE_REGISTRY.items():
-            if spec.severity == "blocks_all" and code not in self._FLOOR_DERIVED_BLOCKS_ALL:
-                assert spec.derived_from_failures_expectation == "always", (
+            if spec.severity == "blocks_all" and code not in self._EVIDENCE_DERIVED_BLOCKS_ALL:
+                expected = "sometimes" if code == "ci_unavailable_for_required_cohort" else "always"
+                assert spec.derived_from_failures_expectation == expected, (
                     f"blocks_all code {code!r} should expect derived_from_failures "
                     f"(got {spec.derived_from_failures_expectation!r}) — otherwise "
                     "Inconclusive can fire without operational evidence."
                 )
 
-    def test_floor_derived_blocks_all_codes_do_not_expect_failure_derivation(self) -> None:
-        # The carve-out is explicit, not a blanket relaxation: floor-derived
-        # blocks_all codes must expect NO failure derivation (their evidence
-        # is a FloorFailure). Pins the exception so a future blocks_all code
-        # can't silently join the set without expecting failures.
-        for code in self._FLOOR_DERIVED_BLOCKS_ALL:
+    def test_evidence_derived_blocks_all_codes_do_not_expect_failure_derivation(self) -> None:
+        for code in self._EVIDENCE_DERIVED_BLOCKS_ALL:
             spec = FINDING_CODE_REGISTRY[code]
             assert spec.severity == "blocks_all"
             assert spec.derived_from_failures_expectation == "never", (
-                f"floor-derived code {code!r} should expect no failure "
+                f"evidence-derived code {code!r} should expect no failure "
                 f"derivation (got {spec.derived_from_failures_expectation!r})."
             )
 
@@ -164,10 +162,8 @@ class TestSeveritySemantics:
         # observed, etc.) — they shouldn't carry failure references.
         for code, spec in FINDING_CODE_REGISTRY.items():
             if spec.severity == "info":
-                assert spec.derived_from_failures_expectation == "never", (
-                    f"info code {code!r} should not derive from failures "
-                    f"(got {spec.derived_from_failures_expectation!r})."
-                )
+                expected = "sometimes" if code == "cohort_observation_accounting" else "never"
+                assert spec.derived_from_failures_expectation == expected
 
 
 # ---------------------------------------------------------------------------

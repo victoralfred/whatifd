@@ -22,6 +22,10 @@ NOT convention-based (`getattr` on attribute names).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
+from whatifd.types.primitives import JsonPrimitive
+
 
 class _ReplayStageError(Exception):
     """Internal: replay-stage failure raised inside the cli_pipeline
@@ -31,14 +35,24 @@ class _ReplayStageError(Exception):
     attribute (NOT only baked into the message). The pipeline reads
     `exc.replay_code` after `isinstance` narrowing so consumers
     walking the report graph see a typed code, not a parsed string.
-    The pipeline currently converts this to a `scorer_unavailable`
-    `FailureRecord` at the top-level `code` field (v0.1 scope);
-    Phase 11+ may widen to per-stage codes.
+    The pipeline projects the kernel's replay code and details into
+    a replay-stage FailureRecord.
     """
 
-    def __init__(self, *, replay_code: str, message: str) -> None:
+    def __init__(
+        self, *, replay_code: str, message: str, details: Mapping[str, JsonPrimitive] | None = None
+    ) -> None:
         super().__init__(message)
         self.replay_code = replay_code
+        self.details = {} if details is None else details
+
+
+class _ScorerUnavailableError(Exception):
+    """A scorer raised after replay completed."""
+
+    def __init__(self, exc: Exception) -> None:
+        super().__init__("Scoring raised after replay completed.")
+        self.exc_type = type(exc).__name__
 
 
 class _ScorerStructuralError(Exception):
@@ -49,4 +63,4 @@ class _ScorerStructuralError(Exception):
         self.rationale_classification = rationale_classification
 
 
-__all__ = ["_ReplayStageError", "_ScorerStructuralError"]
+__all__ = ["_ReplayStageError", "_ScorerStructuralError", "_ScorerUnavailableError"]

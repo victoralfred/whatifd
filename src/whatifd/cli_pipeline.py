@@ -15,24 +15,11 @@ must:
 
 ## Failure mapping (cardinal #1)
 
-The closure is consumed by `run_pipeline`, which catches every
-exception from `delta_fn` and constructs a `scorer_unavailable`
-`FailureRecord`. The closure leverages this contract:
-
-- A `ReplayFailure` from the kernel raises a typed
-  `_ReplayStageError` with the kernel's code in the message;
-  the pipeline's exception path captures it. The replay code
-  ends up in the `FailureRecord.details["replay_code"]` slot —
-  not as expressive as projecting `ReplayFailure` directly, but
-  consistent with v0.1's `delta_fn`-shape pipeline.
-- A `JudgeResult.score == None` (cardinal-#1 structural scorer
-  failure) raises `_ScorerStructuralError` with the rationale
-  in the message. Same pipeline path.
-
-Phase 10.4+ may widen the pipeline to consume `ReplayResult`
-directly so replay failures get their own typed
-`FailureRecord` projection. v0.1's surface is this closure;
-the upgrade path doesn't change its signature.
+A kernel `ReplayFailure` carries its code and details to the pipeline
+through `_ReplayStageError`. After a successful replay, missing scorer
+output raises `_ScorerStructuralError` and scorer exceptions raise
+`_ScorerUnavailableError`. The pipeline can account for successful
+replay independently of the score result.
 
 ## Why a module, not a method
 
@@ -49,6 +36,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, cast
 
+from whatifd.adapters.protocols import JudgeResult
 from whatifd.contract import (
     AsyncRunner,
     ReplayConfig,
@@ -80,6 +68,7 @@ if TYPE_CHECKING:
 from whatifd.replay.closure_errors import (
     _ReplayStageError,
     _ScorerStructuralError,
+    _ScorerUnavailableError,
 )
 
 
@@ -177,6 +166,7 @@ def build_delta_fn(
             raise _ReplayStageError(
                 replay_code=replay_result.code,
                 message=f"replay failed [{replay_result.code}]: {replay_result.message}",
+                details=replay_result.details,
             )
         # The kernel's contract is `ReplaySuccess | ReplayFailure`.
         # `if not isinstance(...): raise` rather than `assert` because
@@ -188,6 +178,7 @@ def build_delta_fn(
         if not isinstance(replay_result, ReplaySuccess):
             raise _ReplayStageError(
                 replay_code="runner_exception",
+                details={"exception_type": "TypeError", "message": "Unexpected replay result type"},
                 message=(
                     f"replay kernel returned unexpected type "
                     f"{type(replay_result).__name__!r}; sealed-union "
@@ -211,7 +202,12 @@ def build_delta_fn(
             original_output=TraceOutput(text=original_response, tool_spans=list(rt.tool_spans)),
             replayed_output=replayed_output,
         )
-        judge = scorer.score(case)
+        try:
+            judge = scorer.score(case)
+        except Exception as exc:
+            raise _ScorerUnavailableError(exc) from exc
+        if not isinstance(judge, JudgeResult):
+            raise _ScorerStructuralError(message="Scorer did not return a JudgeResult.")
         if judge.score is None:
             # Cardinal #1: structural scorer failure. The rationale
             # is Sensitive[str]; surface its classification only

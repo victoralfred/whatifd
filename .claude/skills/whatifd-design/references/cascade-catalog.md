@@ -22,6 +22,16 @@ Format per entry:
 
 ## Open cascades (must resolve before schema freeze)
 
+### Audit W03/W04 — endpoint bounds and missing outcomes
+
+**Release evidence** Require exact one-sided binomial bounds for the configured rates and the baseline severe-loss endpoint. Divide the 5% error budget among active endpoints. Use adverse assignments for missing scores and a 10% missingness ceiling. Record thresholds, counts and assumptions in the existing finding and methodology shapes.
+
+**Median precision** The bootstrap remains descriptive. `max_ci_width` assesses the reported median interval, sets `ci_meaningful`, and can block Ship independently of the endpoint bounds.
+
+**Stage accounting** Preserve replay kernel codes and distinguish a successful replay followed by a failed score. Keep unusable selected traces in the denominator and link them to typed failures. A legacy delta callback that raises without stage information yields an unconfirmed replay.
+
+**Remaining design work** Exact binomial bounds assume representative, independent pairs. Trace identity and clustered inference are tracked under W05.
+
 ### Audit W01/W02 — selection and score validation at the pipeline boundary
 
 **Source decision** Apply the validated CLI selection to a bounded source snapshot before any replay. Keep the first matching failures and a seeded reservoir of matching baselines. The source owns query windows and span transport limits. An incomplete snapshot produces a run-scope selection failure and Inconclusive.

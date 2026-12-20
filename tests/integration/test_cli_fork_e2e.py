@@ -243,6 +243,7 @@ def test_fork_rejects_invalid_paired_scores(
     assert report["verdict_state"] == "inconclusive"
     (cohort,) = report["cohort_results"]
     assert cohort["selected"] == 5
+    assert cohort["replayed"] == 5
     assert cohort["scored"] == 0
     assert cohort["unchanged_count"] == 0
     assert cohort["median_delta"] is None

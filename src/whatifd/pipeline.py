@@ -37,8 +37,10 @@ signature is the stable contract.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
+from typing import Literal
 
 from whatifd.adapters.protocols import RawTrace, TraceSource
 from whatifd.cache.summary import CacheSummary
@@ -46,8 +48,13 @@ from whatifd.config import SelectionConfig
 from whatifd.decision.failure_codes import make_failure_record
 from whatifd.decision.finding_codes import make_decision_finding
 from whatifd.decision.floor import compute_cohort_floor_failures
+from whatifd.decision.guards.endpoint_evidence import SEVERE_DELTA, active_endpoints, endpoint_count
 from whatifd.decision.verdict import compute_verdict
-from whatifd.replay.closure_errors import _ReplayStageError, _ScorerStructuralError
+from whatifd.replay.closure_errors import (
+    _ReplayStageError,
+    _ScorerStructuralError,
+    _ScorerUnavailableError,
+)
 from whatifd.report.models_v01 import ReportV01
 from whatifd.report.projection import project_to_report_v01
 from whatifd.selection import SelectionScanLimitError, select_traces
@@ -63,8 +70,8 @@ from whatifd.types.failure import FailureRecord
 from whatifd.types.finding import DecisionFinding
 from whatifd.types.manifest import RunManifest
 from whatifd.types.policy import DecisionPolicy, TrustFloor
-from whatifd.types.primitives import DecimalString
-from whatifd.types.statistical import MethodologyDisclosure
+from whatifd.types.primitives import DecimalString, JsonPrimitive
+from whatifd.types.statistical import MethodologyDisclosure, MultiplicityDisclosure
 from whatifd.types.verdict import Inconclusive
 
 # Phase E.2 statistical-layer constants (BOOTSTRAP_SEED,
@@ -81,7 +88,18 @@ class _CohortBuckets:
 
     name: str
     selected: int
+    replayed: int
     deltas: tuple[float, ...]
+
+
+_OutcomeState = Literal["unusable", "replay_failed", "score_failed", "scored", "stage_unknown"]
+
+
+@dataclass(frozen=True, slots=True)
+class _TraceOutcome:
+    state: _OutcomeState
+    delta: float | None = None
+    failure: FailureRecord | None = None
 
 
 def run_pipeline(
@@ -101,6 +119,7 @@ def run_pipeline(
     score scale. `selection=None` accepts an already selected source;
     the CLI always passes the configured selection.
     """
+    runtime = replace(runtime, trust_floor=floor, decision_policy=policy)
     selection_findings: list[DecisionFinding] = []
     if selection is None:
         raw_traces = list(trace_source.iter_traces())
@@ -129,7 +148,7 @@ def run_pipeline(
                 runtime=runtime,
             )
 
-    buckets, delta_failures = _bucket_by_cohort(
+    buckets, delta_failures, accounting = _bucket_by_cohort(
         raw_traces, delta_fn=delta_fn, scorer_id=methodology.judge.scorer
     )
     cohort_results = tuple(
@@ -145,9 +164,29 @@ def run_pipeline(
         floor,
         policy,
         experiment_shape=runtime.experiment_shape,
+        severe_counts={
+            bucket.name: sum(delta <= SEVERE_DELTA for delta in bucket.deltas)
+            for bucket in buckets
+            if bucket.name == "baseline"
+        },
     )
-    if selection_findings:
-        verdict = replace(verdict, findings=[*verdict.findings, *selection_findings])
+    verdict = replace(verdict, findings=[*verdict.findings, *selection_findings, *accounting])
+    endpoints = active_endpoints(policy, runtime.experiment_shape)
+    endpoint_names = [
+        f"{endpoint.cohort}.{endpoint.metric}.{endpoint.direction}" for endpoint in endpoints
+    ]
+    if any(endpoint.cohort == "baseline" for endpoint in endpoints):
+        endpoint_names.append("baseline.severe_regression")
+    methodology = replace(
+        methodology,
+        primary_endpoints=tuple(endpoint_names),
+        cohorts=tuple(dict.fromkeys(endpoint.cohort for endpoint in endpoints)),
+        multiplicity=MultiplicityDisclosure(
+            primary_endpoint_count=endpoint_count(endpoints),
+            correction="bonferroni",
+            reason="Exact one-sided rate bounds share a 5% error budget across declared endpoints.",
+        ),
+    )
     return project_to_report_v01(
         verdict,
         failures=delta_failures,
@@ -162,67 +201,115 @@ def _bucket_by_cohort(
     *,
     delta_fn: Callable[[RawTrace], float],
     scorer_id: str,
-) -> tuple[tuple[_CohortBuckets, ...], list[FailureRecord]]:
-    """Group traces by `cohort` field and compute the per-trace
-    delta for each. Skipped traces (`skip_reason is not None`) are
-    counted toward `selected` but excluded from `deltas`.
-
-    `delta_fn` exceptions are captured as `FailureRecord`s
-    (cardinal #1 — failure-as-data, not pipeline crash). The
-    affected trace contributes to `selected` but not to `deltas`,
-    matching the skip-reason path. Phase 9A.4 extends this pattern
-    to cover the full `FAILURE_CODE_REGISTRY`.
-    """
-    selected_counts: dict[str, int] = {}
+) -> tuple[tuple[_CohortBuckets, ...], list[FailureRecord], list[DecisionFinding]]:
+    """Partition selected traces by outcome before computing counts and deltas."""
+    counts_by_cohort: dict[str, Counter[_OutcomeState]] = {}
     deltas_by_cohort: dict[str, list[float]] = {}
+    failure_ids_by_cohort: dict[str, list[str]] = {}
     failures: list[FailureRecord] = []
     for rt in traces:
-        selected_counts[rt.cohort] = selected_counts.get(rt.cohort, 0) + 1
-        bucket_deltas = deltas_by_cohort.setdefault(rt.cohort, [])
-        if rt.skip_reason is not None:
-            continue
-        try:
-            delta = delta_fn(rt)
-            if (
-                not isinstance(delta, (int, float))
-                or isinstance(delta, bool)
-                or not -1 <= delta <= 1
-            ):
-                raise _ScorerStructuralError(
-                    message="Expected a finite paired score delta in [-1, 1]."
-                )
-            bucket_deltas.append(delta)
-        except Exception as exc:  # boundary catch; structured into FailureRecord per cardinal #1
-            code = "scorer_unavailable"
-            details: dict[str, str] = {
-                "provider": scorer_id,
-                "reason": str(exc),
-                "exc_type": type(exc).__name__,
-            }
-            if isinstance(exc, _ReplayStageError):
-                details["replay_code"] = exc.replay_code
+        outcome = _evaluate_trace(rt, delta_fn, scorer_id)
+        counts_by_cohort.setdefault(rt.cohort, Counter())[outcome.state] += 1
+        if outcome.delta is not None:
+            deltas_by_cohort.setdefault(rt.cohort, []).append(outcome.delta)
+        if outcome.failure is not None:
+            failures.append(outcome.failure)
+            failure_ids_by_cohort.setdefault(rt.cohort, []).append(outcome.failure.id)
+
+    buckets = []
+    accounting = []
+    for name in sorted(counts_by_cohort):
+        counts = counts_by_cohort[name]
+        selected = sum(counts.values())
+        scored = counts["scored"]
+        replayed = scored + counts["score_failed"]
+        buckets.append(
+            _CohortBuckets(
+                name,
+                selected,
+                replayed,
+                tuple(deltas_by_cohort.get(name, ())),
+            )
+        )
+        missing = selected - scored
+        accounting.append(
+            make_decision_finding(
+                "cohort_observation_accounting",
+                message=(
+                    f"{name} scored {scored}/{selected} selected traces. {replayed} replayed, "
+                    f"{missing} missing score outcomes."
+                ),
+                details={
+                    "cohort": name,
+                    "selected": selected,
+                    "replayed": replayed,
+                    "scored": scored,
+                    "missing": missing,
+                    "unusable": counts["unusable"],
+                    "replay_failed": counts["replay_failed"],
+                    "score_failed": counts["score_failed"],
+                    "stage_unknown": counts["stage_unknown"],
+                },
+                derived_from_failures=failure_ids_by_cohort.get(name, ()),
+            )
+        )
+    return tuple(buckets), failures, accounting
+
+
+def _evaluate_trace(
+    trace: RawTrace,
+    delta_fn: Callable[[RawTrace], float],
+    scorer_id: str,
+) -> _TraceOutcome:
+    failure_id = f"delta-fn-{trace.trace_id}"
+    if trace.skip_reason is not None:
+        return _TraceOutcome(
+            "unusable",
+            failure=make_failure_record(
+                "trace_invalid",
+                id=failure_id,
+                trace_id=trace.trace_id,
+                message="Trace source marked the selected trace unusable.",
+                details={"cohort": trace.cohort, "reason": "source_marked_unusable"},
+            ),
+        )
+    try:
+        delta = delta_fn(trace)
+        if not isinstance(delta, (int, float)) or isinstance(delta, bool) or not -1 <= delta <= 1:
+            raise _ScorerStructuralError(message="Expected a finite paired score delta in [-1, 1].")
+        return _TraceOutcome("scored", delta=delta)
+    except Exception as exc:
+        details: dict[str, JsonPrimitive] = {
+            "cohort": trace.cohort,
+            "exc_type": type(exc).__name__,
+        }
+        state: _OutcomeState = "stage_unknown"
+        code = "scorer_unavailable"
+        if isinstance(exc, _ReplayStageError):
+            state = "replay_failed"
+            code = exc.replay_code
+            details.update(exc.details)
+            details["replay_code"] = code
+        else:
+            details.update(provider=scorer_id, reason=str(exc))
+            if isinstance(exc, _ScorerUnavailableError):
+                state = "score_failed"
+                details["exc_type"] = exc.exc_type
             elif isinstance(exc, _ScorerStructuralError):
+                state = "score_failed"
                 code = "scorer_invalid_output"
                 if exc.rationale_classification is not None:
                     details["rationale_classification"] = exc.rationale_classification
-            failures.append(
-                make_failure_record(
-                    code,
-                    id=f"delta-fn-{rt.trace_id}",
-                    message=f"delta_fn raised: {exc}",
-                    trace_id=rt.trace_id,
-                    details=details,
-                )
-            )
-    buckets = tuple(
-        _CohortBuckets(
-            name=name,
-            selected=selected_counts[name],
-            deltas=tuple(deltas_by_cohort.get(name, [])),
+        return _TraceOutcome(
+            state,
+            failure=make_failure_record(
+                code,
+                id=failure_id,
+                message=str(exc),
+                trace_id=trace.trace_id,
+                details=details,
+            ),
         )
-        for name in sorted(selected_counts)
-    )
-    return buckets, failures
 
 
 def _cohort_result_from_bucket(
@@ -243,7 +330,6 @@ def _cohort_result_from_bucket(
     regressed = sum(1 for d in bucket.deltas if d < -eps)
     unchanged = len(bucket.deltas) - improved - regressed
     scored = len(bucket.deltas)
-    replayed = scored  # 9A.1 shortcut: stub treats every selected trace as replayed
 
     median: DecimalString | None = None
     ci_lower: DecimalString | None = None
@@ -278,7 +364,7 @@ def _cohort_result_from_bucket(
     probe = CohortResult(
         name=bucket.name,
         selected=bucket.selected,
-        replayed=replayed,
+        replayed=bucket.replayed,
         scored=scored,
         ci_computable=ci_computable,
         ci_unavailable_reason=ci_unavailable_reason,
@@ -299,23 +385,7 @@ def _cohort_result_from_bucket(
     # Floor failed — replace with the corrected `floor_passed` /
     # `floor_failures` state. Cardinal #2: this is the structural
     # signal compute_verdict consumes.
-    return CohortResult(
-        name=probe.name,
-        selected=probe.selected,
-        replayed=probe.replayed,
-        scored=probe.scored,
-        ci_computable=probe.ci_computable,
-        ci_unavailable_reason=probe.ci_unavailable_reason,
-        median_delta=probe.median_delta,
-        ci_lower=probe.ci_lower,
-        ci_upper=probe.ci_upper,
-        floor_passed=False,
-        floor_failures=floor_failures,
-        improved_count=probe.improved_count,
-        unchanged_count=probe.unchanged_count,
-        regressed_count=probe.regressed_count,
-        ci_meaningful=probe.ci_meaningful,
-    )
+    return replace(probe, floor_passed=False, floor_failures=floor_failures)
 
 
 __all__ = ["run_pipeline"]

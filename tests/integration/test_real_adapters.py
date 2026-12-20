@@ -192,14 +192,14 @@ def _delta_fn_from(scorer: InspectAIScorer) -> Callable[[RawTrace], float]:
 
 def test_real_adapters_ship() -> None:
     failures = [_trace(i, cohort="failure") for i in range(20)]
-    baselines = [_trace(i, cohort="baseline") for i in range(20)]
+    baselines = [_trace(i, cohort="baseline") for i in range(80)]
     source = _build_source([*failures, *baselines])
 
     def _score(case: ScoreCase) -> _FakeScore:
         idx = int(case.trace_id.split("-")[1])
         if case.cohort == "failure":
             return _FakeScore(
-                value=0.20 if idx < 14 else 0.0,
+                value=0.20 if idx < 18 else 0.0,
                 explanation=f"failure {idx}",
             )
         return _FakeScore(value=0.01, explanation=f"baseline {idx}")

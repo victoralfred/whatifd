@@ -52,14 +52,16 @@ structure plus the operational CI-availability check):
 Per V0_1_DECISION_RECORD §6, v0.1 has no `--accept-no-ci` escape hatch.
 `ci_availability_guard` emits `ci_unavailable_for_required_cohort` at
 `blocks_all` severity unconditionally; the verdict is `Inconclusive`.
-The policy lever for accepting wider (but computable) CIs is
-`policy.max_ci_width`, read by the deferred `ci_meaningful` policy
-check (see cascade-catalog "ci_meaningful policy-guard wiring").
+The width of a computable descriptive median interval can be limited by
+`policy.max_ci_width`. Exact rate bounds separately govern eligibility
+for Ship.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from decimal import Decimal
 
 from whatifd.decision.finding_codes import make_decision_finding
 from whatifd.decision.floor import FloorFailureSet, FloorPassedProof, evaluate_floor
@@ -71,7 +73,9 @@ from whatifd.decision.guards import (
     primary_endpoint_guard,
     run_guards,
 )
+from whatifd.decision.guards.endpoint_evidence import active_endpoints, endpoint_evidence_findings
 from whatifd.types.cohort import CohortResult
+from whatifd.types.finding import DecisionFinding
 from whatifd.types.manifest import ExperimentShape
 from whatifd.types.policy import DecisionPolicy, TrustFloor
 from whatifd.types.verdict import DontShip, Inconclusive, Ship, Verdict
@@ -138,6 +142,7 @@ def compute_verdict(
     *,
     guards: Sequence[Guard] | None = None,
     experiment_shape: ExperimentShape = "failure_rescue",
+    severe_counts: Mapping[str, int] | None = None,
 ) -> Verdict:
     """Compute the verdict for a run.
 
@@ -157,17 +162,34 @@ def compute_verdict(
     is stronger than runtime defense-in-depth.
     """
     resolved_guards = guards if guards is not None else _guards_for_shape(experiment_shape)
+    required_cohorts = _required_cohorts_for_shape(experiment_shape, policy)
+    endpoints = active_endpoints(policy, experiment_shape)
+    guard_policy = replace(policy, required_cohorts=required_cohorts, primary_endpoints=endpoints)
+    cohort_results, precision_findings = _evaluate_median_precision(cohort_results, guard_policy)
 
     floor_outcome = evaluate_floor(
         cohort_results,
         floor,
-        _required_cohorts_for_shape(experiment_shape, policy),
+        required_cohorts,
     )
 
     # Run guards regardless of floor outcome so observational findings
     # (improvement_observed, etc.) appear in the report even when the
     # floor is the structural reason for Inconclusive.
-    findings = run_guards(resolved_guards, cohort_results, policy)
+    findings = run_guards(resolved_guards, cohort_results, guard_policy) + precision_findings
+    if guards is None:
+        evidence = endpoint_evidence_findings(
+            cohort_results,
+            endpoints,
+            policy,
+            required_cohorts,
+            {} if severe_counts is None else severe_counts,
+        )
+        findings.extend(f for f in evidence if f.code != "endpoint_bound_not_met")
+        # A known policy breach is enough to decline release. Bound failures
+        # determine whether the remaining runs have enough evidence to Ship.
+        if not any(f.severity == "blocks_ship" for f in findings):
+            findings.extend(f for f in evidence if f.code == "endpoint_bound_not_met")
 
     # Cardinal #8: a required cohort that matched zero traces produces a
     # run-level floor failure (`required_cohort_present: absent`) with no
@@ -178,7 +200,6 @@ def compute_verdict(
     # their cohort classifier / selection. An absent required cohort always
     # implies a FloorFailureSet below (evaluate_floor refuses missing
     # cohorts), so these findings only ever ride the Inconclusive path.
-    required_cohorts = _required_cohorts_for_shape(experiment_shape, policy)
     present_cohorts = {c.name for c in cohort_results}
     findings = findings + [
         make_decision_finding(
@@ -236,3 +257,34 @@ def compute_verdict(
         cohort_results=cohort_results_list,
         findings=findings,
     )
+
+
+def _evaluate_median_precision(
+    cohorts: Sequence[CohortResult],
+    policy: DecisionPolicy,
+) -> tuple[Sequence[CohortResult], list[DecisionFinding]]:
+    if policy.max_ci_width is None:
+        return cohorts, []
+    limit = Decimal(str(policy.max_ci_width))
+    assessed = []
+    findings = []
+    for cohort in cohorts:
+        if not cohort.ci_computable or cohort.ci_lower is None or cohort.ci_upper is None:
+            assessed.append(cohort)
+            continue
+        width = Decimal(cohort.ci_upper) - Decimal(cohort.ci_lower)
+        meaningful = width <= limit
+        assessed.append(replace(cohort, ci_meaningful=meaningful))
+        if not meaningful and cohort.name in policy.required_cohorts:
+            findings.append(
+                make_decision_finding(
+                    "median_ci_too_wide",
+                    message=f"{cohort.name} median delta interval width {width:f} exceeds {limit:f}.",
+                    details={
+                        "cohort": cohort.name,
+                        "width": f"{width:f}",
+                        "threshold": f"{limit:f}",
+                    },
+                )
+            )
+    return assessed, findings

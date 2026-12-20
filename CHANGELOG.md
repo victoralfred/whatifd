@@ -21,6 +21,8 @@ change is called out under `### Changed (BREAKING)`.
 
 ### Fixed
 
+- Ship now requires exact one-sided bounds on baseline regression, severe baseline regression, and failure rescue where applicable. The median bootstrap interval is descriptive, and `decision.max_ci_width` now enforces its configured precision.
+- Selected traces without a valid score remain in the release evidence denominator. Reports distinguish unusable traces, failed replays, and failed scoring after a successful replay. The decision checks adverse missing outcomes and blocks verdicts above 10% missingness.
 - `whatifd fork` applies cohort filters and limits before replay. Baseline sampling uses `selection.seed` (default 42), and `selection.max_source_traces` bounds the snapshot scan (default 10,000). Unsupported filter expressions now fail config validation. A scan that exceeds the budget returns Inconclusive without replay.
 - Missing, non-finite, and out-of-range paired score deltas are reported as `scorer_invalid_output` and excluded from verdict evidence.
 - **Docs: corrected stale "the `whatifd fork` CLI is a stub" claims.** `getting-started.md` and `runner-contract.md` still said the fork dispatcher was a documented v0.1.0 stub and to "use the programmatic API"; the CLI has been fully wired end-to-end since v0.3.0 (verified: it produces report artifacts). README + getting-started now also document the `exec:` runner lane, `whatifd exec-check`, and the Node example.

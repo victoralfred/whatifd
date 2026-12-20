@@ -59,6 +59,40 @@ class FixSuggestion:
 
 
 _REGISTRY_BUILDER: dict[str, FixSuggestion] = {
+    "endpoint_bound_not_met": FixSuggestion(
+        finding_code="endpoint_bound_not_met",
+        summary="The endpoint bound did not clear the release threshold.",
+        steps=("Review missing outcomes and collect more representative paired traces.",),
+        description="Point estimates alone do not establish that the release meets policy.",
+    ),
+    "endpoint_evidence_unavailable": FixSuggestion(
+        finding_code="endpoint_evidence_unavailable",
+        summary="A declared endpoint has no cohort evidence.",
+        steps=("Check the affected cohort's selection and endpoint configuration.",),
+        description="Release evidence is required for every declared endpoint.",
+    ),
+    "endpoint_missingness_above_limit": FixSuggestion(
+        finding_code="endpoint_missingness_above_limit",
+        summary="Too many selected traces lack score outcomes.",
+        steps=(
+            "Inspect the cohort's linked trace failures and correct ingestion, replay, or scoring.",
+        ),
+        description="Missing outcomes may be systematically related to the size or direction of the effect.",
+    ),
+    "median_ci_too_wide": FixSuggestion(
+        finding_code="median_ci_too_wide",
+        summary="The median delta interval is wider than configured.",
+        steps=(
+            "Collect more representative pairs or review the predeclared median precision target.",
+        ),
+        description="The computed descriptive median interval failed the configured width policy.",
+    ),
+    "severe_regression_above_limit": FixSuggestion(
+        finding_code="severe_regression_above_limit",
+        summary="Too many baseline traces had severe score losses.",
+        steps=("Inspect the severe baseline losses and address their cause before rerunning.",),
+        description="Severe baseline losses exceeded the release limit.",
+    ),
     "selection_scan_limit_exceeded": FixSuggestion(
         finding_code="selection_scan_limit_exceeded",
         summary="The source snapshot exceeded its scan budget.",

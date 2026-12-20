@@ -26,7 +26,7 @@ Format per entry:
 
 **Trust boundary** Keep credentialed providers and the harness on the trusted base. An immutable OCI image can run the replay protocol in a disposable, network-disabled container. Tool lookups use the recorded broker. Offline model inference may live inside the candidate image.
 
-**Publication** The reviewer uses base code. A separate job receives a validated verdict and checks the PR head before publishing a fixed summary. Environment secrets must be restricted to protected base branches.
+**Publication** The reviewer runs from the trusted base and reads candidate Git objects as data. Claude can inspect bounded excerpts from pinned revisions and must cite a head excerpt for every published blocker. A separate job verifies the PR head and publishes the validated verdict and bounded reason text. Environment secrets must be restricted to protected base branches.
 
 **Evidence** Fork reports use run-local trace references and allowlisted diagnostics. Sensitive-access provenance is scoped per run and propagated into replay threads. Reports are written atomically with owner-only permissions.
 

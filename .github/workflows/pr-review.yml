@@ -38,7 +38,7 @@ jobs:
             echo "::warning::Base-controlled review is unavailable on this base revision. Human review is required."
             exit 0
           fi
-          for attempt in {1..30}; do
+          for attempt in {1..108}; do
             state="$(gh api "repos/$REPOSITORY/commits/$HEAD_SHA/statuses" --paginate --slurp |
               jq -r --arg base "$BASE_SHA" '[.[][] | select(.context == "whatifd/doctrine" and .creator.login == "github-actions[bot]" and (.description | endswith($base)))][0].state // "pending"')"
             case "$state" in
@@ -54,6 +54,7 @@ jobs:
   review:
     if: github.event_name == 'pull_request_target' && github.event.pull_request.draft == false && github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     environment: whatifd-doctrine
     permissions:
       contents: read
@@ -79,6 +80,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)" = "$HEAD_SHA"
+          # Fetch commit objects only. The checkout and installed code stay on the base.
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            fetch --no-tags --no-recurse-submodules --depth=1 origin "refs/pull/$PR_NUMBER/head"
+          test "$(git rev-parse --verify 'FETCH_HEAD^{commit}')" = "$HEAD_SHA"
           umask 077
           mkdir -p .pr-review
           gh pr view "$PR_NUMBER" --json number,files > .pr-review/pr.json
@@ -89,6 +94,8 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL || 'claude-haiku-4-5' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUBLIC_REVIEW_FILTER: |
             # Project the trusted checker's structured output to a bounded public comment.
             # Provider and parser errors can contain private payloads. Use fixed text for them.
@@ -127,6 +134,7 @@ jobs:
           umask 077
           status=0
           python tools/pr_checker.py --pr-json .pr-review/pr.json --diff-file .pr-review/pr.diff \
+            --head-revision "$HEAD_SHA" --base-revision "$BASE_SHA" \
             --output-json .pr-review/verdict.json >/dev/null 2>&1 || status=$?
           case "$status" in
             0) echo 'verdict=ship' >> "$GITHUB_OUTPUT" ;;

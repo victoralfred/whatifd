@@ -6,6 +6,7 @@ import runpy
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -48,6 +49,7 @@ def _review(tmp_path: Path, raw_verdict: str | None, *, exit_code: str = "1") ->
     outputs = tmp_path / "github-output"
     mock_checker = """
 python() {
+    [[ "$*" == *"--head-revision $HEAD_SHA --base-revision $BASE_SHA"* ]] || return 99
     if [[ -f fixture.json ]]; then cp fixture.json .pr-review/verdict.json; fi
     return "$CHECKER_EXIT_CODE"
 }
@@ -59,6 +61,8 @@ python() {
         capture_output=True,
         env={
             "CHECKER_EXIT_CODE": exit_code,
+            "HEAD_SHA": _HEAD,
+            "BASE_SHA": "b" * 40,
             "GITHUB_OUTPUT": str(outputs),
             "PATH": os.environ["PATH"],
             "PUBLIC_REVIEW_FILTER": step["env"]["PUBLIC_REVIEW_FILTER"],
@@ -185,6 +189,105 @@ def test_dont_ship_without_a_blocking_reason_is_an_invalid_claude_response() -> 
     parse_response = runpy.run_path(str(_ROOT / "tools/pr_checker.py"))["parse_response"]
     with pytest.raises(ValueError, match="without a blocking reason"):
         parse_response('{"state":"dont_ship","summary":"Review completed"}', "fixture-model")
+
+
+@pytest.fixture
+def pinned_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    pytest.importorskip("anthropic")
+    checker = runpy.run_path(str(_ROOT / "tools/pr_checker.py"))
+    monkeypatch.chdir(tmp_path)
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], text=True, stderr=subprocess.PIPE).strip()
+
+    git("init")
+    git("config", "user.name", "Reviewer fixture")
+    git("config", "user.email", "reviewer@example.com")
+    git("config", "commit.gpgsign", "false")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/pipeline.py").write_text("def _safe_exception_type(name):\n    return 'Other'\n")
+    (tmp_path / "src/symlink.py").symlink_to("pipeline.py")
+    (tmp_path / "src/blob.py").write_bytes(b"\0fixture")
+    git("add", "src")
+    git("commit", "-m", "Unchanged helper")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / "src/caller.py").write_text("from pipeline import _safe_exception_type\n")
+    git("add", "src/caller.py")
+    git("commit", "-m", "Changed caller only")
+    head = git("rev-parse", "HEAD")
+    (tmp_path / "src/pipeline.py").write_text("# Changed only in the working tree\n")
+    return checker, checker["ReviewSource"](head=head, base=base)
+
+
+@pytest.mark.parametrize(
+    ("state", "citations", "expected"),
+    [
+        ("ship", [], "ship"),
+        ("dont_ship", [["source-1"]], "dont_ship"),
+        ("dont_ship", [["source-2"]], "inconclusive"),
+        ("dont_ship", [["source-999"]], "inconclusive"),
+        ("dont_ship", [], "inconclusive"),
+    ],
+)
+def test_claude_can_inspect_unchanged_source_and_must_cite_head_evidence(
+    pinned_source, monkeypatch: pytest.MonkeyPatch, state: str, citations: list, expected: str,
+) -> None:
+    checker, source = pinned_source
+    review = checker["review_with_claude"]
+    calls = []
+
+    def tool(tool_id: str, name: str, **inputs):
+        return SimpleNamespace(type="tool_use", id=tool_id, name=name, input=inputs)
+
+    def create(**request):
+        calls.append(request)
+        if len(calls) == 1:
+            assert "_safe_exception_type" in request["messages"][0]["content"]
+            return SimpleNamespace(content=[
+                tool("find", "find_symbol", symbol="_safe_exception_type", revision="head")
+            ])
+        if len(calls) == 2:
+            [result] = request["messages"][-1]["content"]
+            assert result["tool_use_id"] == "find"
+            assert "src/pipeline.py" in result["content"]
+            return SimpleNamespace(content=[
+                tool("open-head", "read_source", path="src/pipeline.py", revision="head", symbol="_safe_exception_type"),
+                tool("open-base", "read_source", path="src/pipeline.py", revision="base", symbol="_safe_exception_type"),
+            ])
+        head, base = request["messages"][-1]["content"]
+        assert head["tool_use_id"] == "open-head" and base["tool_use_id"] == "open-base"
+        assert "source-1 (head src/pipeline.py:1-2)" in head["content"]
+        assert "source-2 (base src/pipeline.py:1-2)" in base["content"]
+        assert "def _safe_exception_type" in head["content"]
+        assert "working tree" not in head["content"]
+        summary = "The unchanged helper exists." if state == "ship" else "The helper drops the exception type."
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text=json.dumps({
+            "state": state,
+            "summary": summary,
+            "blocking_issues": [summary] if state == "dont_ship" else [],
+            "blocking_evidence": citations,
+        }))])
+
+    monkeypatch.setitem(
+        review.__globals__, "Anthropic", lambda **_: SimpleNamespace(messages=SimpleNamespace(create=create))
+    )
+    verdict = review("Fixture", "", "+from pipeline import _safe_exception_type", ["src/caller.py"], "test-key", "fixture", source)
+    assert len(calls) == 3
+    assert verdict.state == expected
+    if expected == "dont_ship":
+        assert verdict.blocking_issues == ["Reviewed head src/pipeline.py:1-2. The helper drops the exception type."]
+    else:
+        assert not verdict.blocking_issues
+    if expected == "inconclusive":
+        assert "inspected source" in verdict.summary
+
+
+@pytest.mark.parametrize("path", ["src/../pyproject.toml", "src/symlink.py", "src/blob.py", ".git/config"])
+def test_source_lookup_rejects_non_source_paths(pinned_source, path: str) -> None:
+    _, source = pinned_source
+    with pytest.raises(ValueError):
+        source.lookup("read_source", {"path": path, "revision": "head"})
+    assert not source.excerpts
 
 
 def test_publish_for_a_stale_head_cannot_write_comment_or_status(tmp_path: Path) -> None:

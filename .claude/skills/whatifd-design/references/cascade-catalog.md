@@ -30,7 +30,7 @@ Format per entry:
 
 **Verification** SDK wire fixtures cover Langfuse cursor traversal and failure responses and Phoenix DataFrame decoding. Live Langfuse verification requires a dedicated test project and known fixture window.
 
-**Review follow-up** Provider read failures enter the report as a blocking Inconclusive finding with remediation. The Langfuse v2 classifier receives wrapped content without raw child observations. Phoenix distinguishes an unencodable payload from a conflicting export record. Claude doctrine comments carry a bounded text projection of the reviewer output. Provider error bodies and raw model responses stay in the review job.
+**Review follow-up** Provider read failures enter the report as a blocking Inconclusive finding with remediation. The Langfuse v2 classifier receives wrapped content without raw child observations. Phoenix distinguishes an unencodable payload from a conflicting export record. Claude doctrine comments carry a bounded text projection of the reviewer output. Provider error bodies and raw model responses stay in the review job. Claude can inspect unchanged source in pinned Git commits, and a published blocker requires a cited head excerpt. The credentialed job continues to use the base checkout and reads candidate objects as data.
 
 ### Audit W07/W08 — replay isolation and private evidence
 

@@ -281,14 +281,17 @@ def _run_fork_pipeline(
     from whatifd.cli_pipeline import build_delta_fn
     from whatifd.deadlines import Deadline, DeadlineExceededError, call_with_deadline
     from whatifd.exec_runner import RunnerCleanupError
+    from whatifd.execution import ExecutionControl
     from whatifd.pipeline import run_pipeline, runner_cleanup_failure_report
     from whatifd.report.bundle import BundleError, publish_bundle, validate_output_paths
+    from whatifd.report.comparability import ComparisonFingerprint, comparison_key, fingerprint
     from whatifd.report.evidence import EvidenceCapture
     from whatifd.report.run_provenance import (
         JudgeObservations,
         dependency_versions,
         judge_disclosure,
         runner_build,
+        scorer_build,
     )
     from whatifd.runner_loader import RunnerLoadError, load_runner
     from whatifd.serialization import canonical_json_bytes
@@ -305,7 +308,12 @@ def _run_fork_pipeline(
 
     started_at = datetime.datetime.now(datetime.UTC)
     started_clock = monotonic()
-    evidence = EvidenceCapture(retain_observations=proof.forensic_active)
+    try:
+        key = comparison_key()
+    except ValueError as exc:
+        typer.echo(f"whatifd: {exc}", err=True)
+        return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
+    evidence = EvidenceCapture(retain_observations=proof.forensic_active, comparison_key=key)
     judge_observations = JudgeObservations()
     try:
         validate_output_paths(output_json, output_md)
@@ -319,6 +327,17 @@ def _run_fork_pipeline(
     if require_isolated_runner and not cfg.target.runner.startswith("oci:"):
         typer.echo("whatifd: setup failure: target.runner must use oci: isolation.", err=True)
         return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
+    if cfg.execution.workers > 1 and not cfg.target.runner.startswith("python:"):
+        typer.echo(
+            "whatifd: execution.workers above one requires a thread-safe python: runner and scorer.",
+            err=True,
+        )
+        return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
+    control = ExecutionControl(
+        workers=cfg.execution.workers,
+        replays_per_second=cfg.execution.replays_per_second,
+        scores_per_second=cfg.execution.scores_per_second,
+    )
     try:
         trace_source = call_with_deadline(lambda: build_trace_source(cfg.source), run_deadline)
         scorer = call_with_deadline(lambda: build_scorer(cfg.scorer), run_deadline)
@@ -329,6 +348,11 @@ def _run_fork_pipeline(
             run_deadline,
         )
         build = call_with_deadline(lambda: runner_build(loaded_runner), run_deadline)
+        score_build = (
+            call_with_deadline(lambda: scorer_build(scorer), run_deadline)
+            if key is not None
+            else None
+        )
         dependencies = call_with_deadline(
             lambda: dependency_versions(source_metadata.adapter_id, scorer_metadata.adapter_id),
             run_deadline,
@@ -355,6 +379,8 @@ def _run_fork_pipeline(
         score_timeout_seconds=cfg.timeouts.score_seconds,
         run_deadline=run_deadline,
         judge_observations=judge_observations,
+        execution=control,
+        max_output_bytes=cfg.selection.max_trace_bytes,
     )
 
     # v0.1 floor + policy come from `cfg.decision`; the cli-pipeline
@@ -476,6 +502,8 @@ def _run_fork_pipeline(
                 ingest_timeout_seconds=cfg.timeouts.ingest_seconds,
                 run_deadline=run_deadline,
                 evidence=evidence,
+                execution=control,
+                max_failure_records=cfg.execution.max_failure_records,
             )
         finally:
             _close_runner(loaded_runner.callable_)
@@ -500,6 +528,24 @@ def _run_fork_pipeline(
         methodology=replace(report.methodology, judge=judge_observations.apply_to(judge)),
     )
     try:
+        comparison = None
+        if (
+            key is not None
+            and evidence.evaluation_complete
+            and evidence.comparison_snapshot
+            and score_build
+        ):
+            comparison = ComparisonFingerprint(
+                snapshot=evidence.comparison_snapshot,
+                selection=fingerprint(
+                    key,
+                    "selection",
+                    [cfg.source.model_dump(mode="json"), cfg.selection.model_dump(mode="json")],
+                ),
+                scorer=fingerprint(
+                    key, "scorer", [score_build, cfg.scorer.model_dump(mode="json")]
+                ),
+            )
         published = publish_bundle(
             report,
             runner=build,
@@ -508,6 +554,8 @@ def _run_fork_pipeline(
             requested_scorer_cache_mode=cfg.scorer.cache_mode,
             snapshot_commitment=evidence.snapshot_commitment,
             evidence=evidence.to_file(),
+            comparison=comparison,
+            execution_metrics=control.metrics.snapshot(),
             output_json=output_json,
             output_md=output_md,
         )
@@ -760,6 +808,10 @@ def cache_verify(
 def diff(
     prev: Annotated[Path, typer.Argument(help="Previous report.json")],
     new: Annotated[Path, typer.Argument(help="New report.json")],
+    experiment: Annotated[
+        bool,
+        typer.Option("--experiment", help="Compare compatible experimental bundles by directory."),
+    ] = False,
 ) -> None:
     """Compare two whatifd reports and emit a Markdown diff to stdout.
 
@@ -769,12 +821,15 @@ def diff(
     as `DiffError` from `load_report`.
     """
     try:
-        prev_data = load_report(prev)
-        new_data = load_report(new)
+        if experiment:
+            from whatifd.diff import compute_experiment_diff
+
+            report = compute_experiment_diff(prev, new)
+        else:
+            report = compute_diff(load_report(prev), load_report(new))
     except DiffError as exc:
         typer.echo(f"whatifd diff: {exc}", err=True)
         raise typer.Exit(code=EXIT_INCONCLUSIVE_OR_SETUP_FAILURE) from exc
-    report = compute_diff(prev_data, new_data)
     typer.echo(render_diff_markdown(report), nl=False)
     raise typer.Exit(code=EXIT_SUCCESS)
 
@@ -837,6 +892,7 @@ def report_migrate(
         raise typer.Exit(code=EXIT_SUCCESS)
 
     from whatifd.serialization import canonical_json_bytes, indented_json_bytes
+    from whatifd.serialization.atomic import atomic_write
 
     # `parent / (stem + suffix)` rather than `with_suffix` — explicit
     # about intent: keep the original stem, append the version marker,
@@ -850,7 +906,14 @@ def report_migrate(
     # so indent by default (#79); --no-indent restores the compact
     # canonical form. Both go through the serialization boundary.
     encode = indented_json_bytes if indent else canonical_json_bytes
-    out_path.write_bytes(encode(migrated) + b"\n")
+    try:
+        atomic_write(out_path, encode(migrated) + b"\n")
+    except OSError as exc:
+        typer.echo(
+            f"whatifd report-migrate: cannot publish the migrated report ({type(exc).__name__}).",
+            err=True,
+        )
+        raise typer.Exit(code=EXIT_INCONCLUSIVE_OR_SETUP_FAILURE) from None
     typer.echo(f"whatifd report-migrate: wrote {out_path} (v{REPORT_SCHEMA_VERSION}).")
     raise typer.Exit(code=EXIT_SUCCESS)
 

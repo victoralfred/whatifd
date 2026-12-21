@@ -76,6 +76,13 @@ from pydantic import (
     model_validator,
 )
 
+from whatifd.resources import (
+    DEFAULT_MAX_FAILURE_RECORDS,
+    DEFAULT_MAX_SOURCE_BYTES,
+    DEFAULT_MAX_SOURCE_TRACES,
+    DEFAULT_MAX_SPANS,
+    DEFAULT_MAX_TRACE_BYTES,
+)
 from whatifd.types.manifest import ExperimentShape
 from whatifd.types.primitives import JsonPrimitive
 
@@ -161,6 +168,8 @@ class SourceConfig(BaseModel):
     """Trace source adapter reference + per-source options."""
 
     model_config = _STRICT
+    max_spans: int = Field(DEFAULT_MAX_SPANS, ge=1)
+    max_span_bytes: int = Field(DEFAULT_MAX_SOURCE_BYTES, ge=1)
 
     adapter: str = Field(
         ...,
@@ -288,9 +297,32 @@ class SelectionConfig(BaseModel):
         False, description="Require a stable cluster identity on every eligible trace."
     )
     max_source_traces: int = Field(
-        10_000,
+        DEFAULT_MAX_SOURCE_TRACES,
         ge=1,
         description="Abort selection if the source emits more traces than this budget.",
+    )
+    max_source_bytes: int = Field(
+        DEFAULT_MAX_SOURCE_BYTES,
+        ge=1,
+        description="Stop selection when the cumulative trace payload budget is exhausted.",
+    )
+    max_trace_bytes: int = Field(
+        DEFAULT_MAX_TRACE_BYTES,
+        ge=1,
+        description="Maximum payload cost for one source trace.",
+    )
+
+
+class ExecutionConfig(BaseModel):
+    """Opt-in concurrency and independent replay and score admission rates."""
+
+    model_config = _STRICT
+
+    workers: int = Field(1, ge=1, le=16)
+    replays_per_second: float | None = Field(None, gt=0, allow_inf_nan=False)
+    scores_per_second: float | None = Field(None, gt=0, allow_inf_nan=False)
+    max_failure_records: int = Field(
+        DEFAULT_MAX_FAILURE_RECORDS, ge=1, le=DEFAULT_MAX_FAILURE_RECORDS
     )
 
 
@@ -513,6 +545,7 @@ class WhatifConfig(BaseModel):
     decision: DecisionConfig
     reporting: ReportingConfig
     timeouts: TimeoutsConfig
+    execution: ExecutionConfig = Field(default_factory=lambda: ExecutionConfig.model_validate({}))
 
     # Phase C wired the verdict-policy branch on experiment_shape;
     # this field closes the CLI loop. Defaults to "failure_rescue"

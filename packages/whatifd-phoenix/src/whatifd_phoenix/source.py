@@ -35,6 +35,7 @@ from whatifd.adapters.tool_recording import (
     structured_input,
 )
 from whatifd.contract import ToolSpan
+from whatifd.resources import DEFAULT_MAX_SOURCE_BYTES, DEFAULT_MAX_SPANS, SpanBudget
 from whatifd.serialization.canonical import canonical_json_bytes
 from whatifd.types.sensitive import Sensitive
 from whatifd.types.statistical import ClusterKeySupport
@@ -309,11 +310,15 @@ class PhoenixTraceSource:
     cohort_classifier: Callable[[list[dict[str, object]]], str]
     max_traces: int | None = None
     sdk_version: str | None = None
+    max_source_spans: int = DEFAULT_MAX_SPANS
+    max_source_bytes: int = DEFAULT_MAX_SOURCE_BYTES
 
     def iter_traces(self) -> Iterator[RawTrace]:
         spans_by_trace: defaultdict[str, list[dict[str, object]]] = defaultdict(list)
         invalid: dict[str, TraceSkipReason] = {}
+        budget = SpanBudget(self.max_source_spans, self.max_source_bytes)
         for record in self.spans_provider():
+            budget.add(record)
             if not isinstance(record, Mapping):
                 raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE)
             span, conflict = _normalize_span(record)
@@ -331,9 +336,10 @@ class PhoenixTraceSource:
                 wrapped = _unusable_span_classification_fields(span)
             spans_by_trace[trace_id].append(wrapped)
 
-        for emitted, (trace_id, spans) in enumerate(spans_by_trace.items()):
+        for emitted, trace_id in enumerate(tuple(spans_by_trace)):
             if self.max_traces is not None and emitted >= self.max_traces:
                 return
+            spans = spans_by_trace.pop(trace_id)
             yield self._project(trace_id, spans, skip_reason=invalid.get(trace_id))
 
     def adapter_metadata(self) -> AdapterMetadata:

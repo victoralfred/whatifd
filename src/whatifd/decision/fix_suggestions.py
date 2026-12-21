@@ -59,6 +59,12 @@ class FixSuggestion:
 
 
 _REGISTRY_BUILDER: dict[str, FixSuggestion] = {
+    "execution_resource_limit": FixSuggestion(
+        finding_code="execution_resource_limit",
+        summary="The run stopped at a data or diagnostic budget.",
+        steps=("Narrow the export or cohort and check the reported limit before retrying.",),
+        description="An incomplete evaluation cannot support a completed decision.",
+    ),
     "source_snapshot_unavailable": FixSuggestion(
         finding_code="source_snapshot_unavailable",
         summary="The trace source did not return a usable snapshot.",

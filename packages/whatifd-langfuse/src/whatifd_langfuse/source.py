@@ -37,6 +37,7 @@ from whatifd.adapters.tool_recording import (
 )
 from whatifd.contract import ToolSpan
 from whatifd.deadlines import remaining_seconds
+from whatifd.resources import DEFAULT_MAX_SOURCE_BYTES, SpanBudget
 from whatifd.serialization.canonical import canonical_json_bytes
 from whatifd.types.sensitive import Sensitive
 from whatifd.types.statistical import ClusterKeySupport
@@ -186,6 +187,7 @@ class LangfuseTraceSource:
     to_start_time: datetime | None = None
     max_observations: int = 50_000
     legacy: bool = False
+    max_observation_bytes: int = DEFAULT_MAX_SOURCE_BYTES
 
     def iter_traces(self) -> Iterator[RawTrace]:
         api = self.api
@@ -203,6 +205,7 @@ class LangfuseTraceSource:
     def _iter_legacy(self, client: _TraceClientLike) -> Iterator[RawTrace]:
         emitted = 0
         page = 1
+        budget = SpanBudget(self.max_observations, self.max_observation_bytes)
         while True:
             remaining_seconds()
             response = client.list(
@@ -214,6 +217,7 @@ class LangfuseTraceSource:
             for trace in page_data:
                 if self.max_traces is not None and emitted >= self.max_traces:
                     return
+                budget.add(trace)
                 yield self._project(trace)
                 emitted += 1
             if len(page_data) < self.page_limit:
@@ -243,6 +247,7 @@ class LangfuseTraceSource:
         cursor = None
         seen_cursors: set[str] = set()
         remaining = self.max_observations
+        budget = SpanBudget(self.max_observations, self.max_observation_bytes)
         while True:
             remaining_seconds()
             limit = min(remaining, self.page_limit)
@@ -261,6 +266,7 @@ class LangfuseTraceSource:
             if len(response.data) > limit:
                 raise TraceSourceError(TraceSourceError.Reason.PAGINATION)
             for observation in response.data:
+                budget.add(observation)
                 if not observation.trace_id:
                     raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE)
                 by_trace[observation.trace_id].append(observation)
@@ -274,9 +280,10 @@ class LangfuseTraceSource:
                 raise TraceSourceError(TraceSourceError.Reason.OBSERVATION_LIMIT)
             seen_cursors.add(cursor)
 
-        for index, (trace_id, observations) in enumerate(by_trace.items()):
+        for index, trace_id in enumerate(tuple(by_trace)):
             if self.max_traces is not None and index >= self.max_traces:
                 break
+            observations = by_trace.pop(trace_id)
             yield self._project_observations(trace_id, observations, end.timestamp())
 
     def _project_observations(

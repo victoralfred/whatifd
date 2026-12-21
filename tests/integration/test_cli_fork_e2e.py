@@ -803,3 +803,140 @@ def test_whatif_fork_e2e_bad_runner_target_setup_failure(
     runner = CliRunner()
     result = runner.invoke(app, ["fork", "--config", str(cfg_path)])
     assert result.exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
+
+
+@pytest.mark.parametrize("incompatibility", ["snapshot", "tool_attributes", "policy", "key"])
+def test_experimental_diff_checks_bundle_compatibility(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, incompatibility: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    key = "a7" * 32
+    monkeypatch.setenv("WHATIFD_COMPARISON_KEY", key)
+    from whatifd.contract import ToolSpan
+
+    def snapshot(*, count: int = 5, revision: int = 1) -> None:
+        def traces():
+            for i in range(count):
+                trace = StubTraceSpec(f"baseline-{i}", "fixture", "original", cohort="baseline")
+                row = trace.to_raw_trace()
+                row.tool_spans.append(
+                    ToolSpan(name="retrieval", kind="retrieval", attributes={"revision": revision})
+                )
+                yield row
+
+        monkeypatch.setattr(
+            whatifd.adapters,
+            "build_trace_source",
+            lambda _cfg: types.SimpleNamespace(
+                iter_traces=traces, adapter_metadata=StubTraceSource([]).adapter_metadata
+            ),
+        )
+
+    snapshot()
+    config_path = _write_config(tmp_path)
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    runner = CliRunner()
+
+    def fork() -> Path:
+        config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+        result = runner.invoke(app, ["fork", "--config", str(config_path), "--print-paths"])
+        assert result.exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE, result.output
+        path = Path(json.loads(result.stdout)["bundle_dir"])
+        assert key not in (path / "manifest.json").read_text(encoding="utf-8")
+        return path
+
+    previous = fork()
+    config["change"]["system_prompt"] = "a different candidate"
+    comparable = fork()
+    result = runner.invoke(app, ["diff", "--experiment", str(previous), str(comparable)])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "Experimental comparison" in result.stdout
+
+    if incompatibility == "snapshot":
+        snapshot(count=6)
+        reason = "Snapshot fingerprints differ"
+    elif incompatibility == "tool_attributes":
+        snapshot(revision=2)
+        reason = "Snapshot fingerprints differ"
+    elif incompatibility == "policy":
+        config["decision"]["practical_delta_epsilon"] = 0.1
+        reason = "decision_policy"
+    else:
+        monkeypatch.delenv("WHATIFD_COMPARISON_KEY")
+        reason = "requires comparable fingerprints"
+    different = fork()
+    result = runner.invoke(app, ["diff", "--experiment", str(previous), str(different)])
+    assert result.exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
+    assert reason in result.output
+    assert "# whatifd diff" not in result.stdout
+
+
+@pytest.mark.parametrize("budget", ["source_bytes", "trace_bytes", "failure_records"])
+def test_fork_reports_resource_limit_without_partial_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, budget: str
+) -> None:
+    from whatifd.resources import payload_cost
+
+    monkeypatch.chdir(tmp_path)
+    _patch_source(monkeypatch, baseline=5)
+    cfg_path = _write_config(tmp_path)
+    config = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    source = whatifd.adapters.build_trace_source(config)
+    first_trace_bytes = payload_cost(next(source.iter_traces()), 64 * 1024 * 1024)
+    if budget == "source_bytes":
+        config["selection"]["max_source_bytes"] = first_trace_bytes
+    elif budget == "trace_bytes":
+        config["selection"]["max_trace_bytes"] = first_trace_bytes - 1
+    else:
+        config["execution"] = {"max_failure_records": 2}
+    cfg_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    calls = []
+
+    def fail(*args):
+        calls.append(args[0])
+        raise RuntimeError("private failure text")
+
+    monkeypatch.setattr(sys.modules[_RUNNER_FIXTURE_MODULE], "run", fail)
+    result = CliRunner().invoke(app, ["fork", "--config", str(cfg_path), "--print-paths"])
+    assert result.exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE, result.output
+    paths = json.loads(result.stdout)
+    assert paths["verdict"] == "inconclusive"
+    manifest = json.loads((Path(paths["bundle_dir"]) / "manifest.json").read_text())
+    report = json.loads(Path(paths["report_json"]).read_text())
+    assert report["cohort_results"] == []
+    assert len(report["failures"]) == 1
+    assert report["failures"][0]["code"] == "execution_resource_limit"
+    assert report["failures"][0]["details"]["resource"] == budget
+    assert "private failure text" not in json.dumps(report)
+    count = 3 if budget == "failure_records" else 0
+    assert len(calls) == count
+    assert manifest["execution_metrics"].get("replay_started", 0) == count
+
+
+def test_fork_concurrency_is_bounded_and_keeps_source_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from threading import Barrier
+
+    monkeypatch.chdir(tmp_path)
+    _patch_source(monkeypatch, baseline=2)
+    cfg_path = _write_config(tmp_path)
+    config = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    config["execution"] = {"workers": 2}
+    cfg_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    both_running = Barrier(2, timeout=2)
+
+    def replay(*args):
+        both_running.wait()
+        raise RuntimeError("replay intentionally failed")
+
+    monkeypatch.setattr(sys.modules[_RUNNER_FIXTURE_MODULE], "run", replay)
+    result = CliRunner().invoke(app, ["fork", "--config", str(cfg_path), "--print-paths"])
+    assert result.exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
+    paths = json.loads(result.stdout)
+    manifest = json.loads((Path(paths["bundle_dir"]) / "manifest.json").read_text())
+    assert manifest["execution_metrics"]["replay_peak"] == 2
+    report = json.loads(Path(paths["report_json"]).read_text())
+    assert [row["trace_id"] for row in report["failures"]] == ["trace-1", "trace-2"]
+    assert {row["details"]["exception_type"] for row in report["failures"]} == {"RuntimeError"}

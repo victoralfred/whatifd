@@ -34,6 +34,8 @@ the CLI dispatcher in Phase 10.4.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Literal, cast
 
 from whatifd.adapters.protocols import JudgeResult
@@ -48,10 +50,12 @@ from whatifd.contract import (
     TraceOutput,
 )
 from whatifd.deadlines import Deadline, DeadlineExceededError, call_with_deadline
+from whatifd.execution import ExecutionControl, ExecutionStoppedError
 from whatifd.replay.kernel import replay_one_trace
 from whatifd.replay.kernel_async import replay_one_trace_async
 from whatifd.replay.result import ReplayFailure, ReplaySuccess
 from whatifd.replay.tool_cache import ToolTranscriptError, build_tool_cache
+from whatifd.resources import DEFAULT_MAX_TRACE_BYTES, ResourceLimitError, payload_cost
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -84,6 +88,8 @@ def build_delta_fn(
     score_timeout_seconds: float = 30.0,
     run_deadline: Deadline | None = None,
     judge_observations: JudgeObservations | None = None,
+    execution: ExecutionControl | None = None,
+    max_output_bytes: int = DEFAULT_MAX_TRACE_BYTES,
 ) -> Callable[[RawTrace], float]:
     """Build a per-trace `delta_fn` for `run_pipeline`.
 
@@ -105,6 +111,13 @@ def build_delta_fn(
         if run_deadline is not None:
             return run_deadline.limit(stage, seconds)
         return Deadline.after(stage, seconds)
+
+    @contextmanager
+    def admitted(stage: str, deadline: Deadline) -> Iterator[None]:
+        if execution is not None:
+            execution.admit(stage, deadline)
+        with execution.metrics.stage(stage) if execution is not None else nullcontext():
+            yield
 
     def _delta_fn(rt: RawTrace) -> float:
         # Cardinal #5 unwrap at the boundary. The Sensitive[str]
@@ -161,36 +174,37 @@ def build_delta_fn(
             ) from exc
 
         replay_deadline = stage_deadline("replay", replay_timeout_seconds)
-        if is_async:
-            # The kernel cancels cooperative tasks. The worker also bounds
-            # the CLI's wait if the coroutine blocks or stalls in cleanup.
-            replay_result = call_with_deadline(
-                lambda: asyncio.run(
-                    replay_one_trace_async(
-                        trace_id=rt.trace_id,
-                        cohort=rt.cohort,
-                        trace_input=trace_input,
-                        config=replay_config,
-                        tool_cache=tool_cache,
-                        runner=cast(AsyncRunner, runner),
-                        timeout_seconds=replay_timeout_seconds,
-                        deadline=replay_deadline,
-                    )
-                ),
-                replay_deadline,
-            )
-        else:
-            replay_result = replay_one_trace(
-                trace_id=rt.trace_id,
-                cohort=rt.cohort,
-                trace_input=trace_input,
-                config=replay_config,
-                tool_cache=tool_cache,
-                runner=cast(Runner, runner),
-                timeout_seconds=replay_timeout_seconds,
-                deadline=replay_deadline,
-                stop_on_timeout=True,
-            )
+        with admitted("replay", replay_deadline):
+            if is_async:
+                # The kernel cancels cooperative tasks. The worker also bounds
+                # the CLI's wait if the coroutine blocks or stalls in cleanup.
+                replay_result = call_with_deadline(
+                    lambda: asyncio.run(
+                        replay_one_trace_async(
+                            trace_id=rt.trace_id,
+                            cohort=rt.cohort,
+                            trace_input=trace_input,
+                            config=replay_config,
+                            tool_cache=tool_cache,
+                            runner=cast(AsyncRunner, runner),
+                            timeout_seconds=replay_timeout_seconds,
+                            deadline=replay_deadline,
+                        )
+                    ),
+                    replay_deadline,
+                )
+            else:
+                replay_result = replay_one_trace(
+                    trace_id=rt.trace_id,
+                    cohort=rt.cohort,
+                    trace_input=trace_input,
+                    config=replay_config,
+                    tool_cache=tool_cache,
+                    runner=cast(Runner, runner),
+                    timeout_seconds=replay_timeout_seconds,
+                    deadline=replay_deadline,
+                    stop_on_timeout=True,
+                )
 
         if isinstance(replay_result, ReplayFailure):
             raise _ReplayStageError(
@@ -216,6 +230,10 @@ def build_delta_fn(
                 ),
             )
         replayed_output: ReplayOutput = replay_result.output
+        try:
+            payload_cost(replayed_output, max_output_bytes)
+        except ResourceLimitError:
+            raise ResourceLimitError("replay_output_bytes", max_output_bytes) from None
 
         # Thread the original trace's tool spans into the ScoreCase so the
         # scorer can read the reference (the tool results the agent actually
@@ -232,16 +250,22 @@ def build_delta_fn(
             original_output=TraceOutput(text=original_response, tool_spans=list(rt.tool_spans)),
             replayed_output=replayed_output,
         )
+        score_deadline = stage_deadline("score", score_timeout_seconds)
         try:
-            judge = call_with_deadline(
-                lambda: scorer.score(case), stage_deadline("score", score_timeout_seconds)
-            )
-        except DeadlineExceededError:
+            with admitted("score", score_deadline):
+                judge = call_with_deadline(lambda: scorer.score(case), score_deadline)
+        except (DeadlineExceededError, ExecutionStoppedError):
             raise
         except Exception as exc:
             raise _ScorerUnavailableError(exc) from exc
         if not isinstance(judge, JudgeResult):
             raise _ScorerStructuralError(message="Scorer did not return a JudgeResult.")
+        try:
+            payload_cost(judge, max_output_bytes)
+        except ResourceLimitError:
+            raise ResourceLimitError("scorer_output_bytes", max_output_bytes) from None
+        if execution is not None:
+            execution.check()
         if judge_observations is not None:
             judge_observations.record(judge)
         if judge.score is None:

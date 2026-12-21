@@ -22,6 +22,12 @@ Format per entry:
 
 ## Open cascades (must resolve before schema freeze)
 
+### Audit W15/W16 — bounded evaluations and compatible report comparisons
+
+**Resource bounds** The provider adapters check span counts and payload budgets before grouping, and selection retains the bounded cohort samples. Opt-in Python runner concurrency preserves source-order outcomes and paces replay and score admissions independently. An exceeded resource limit produces an Inconclusive verdict before publishing partial evidence. The manifest carries per-stage counters. Cache publication is atomic on local storage.
+
+**Report readers** Structural diff and migration validate each report against its declared schema. Experimental diff also requires integrity-checked bundles and matching keyed snapshot, selection, and scoring provenance, plus compatible policies and methodology. The key stays with the trusted jobs.
+
 ### Audit W13/W14 — run provenance and report publication
 
 **Run provenance** Resolve policy and floor once for execution and projection. Record elapsed time through runner teardown, relevant installed package versions, the adapter-declared judge identity, and a fingerprint of the resolved runner entry point or OCI image. `fork` reports its effective scorer cache as off and discloses unsupported explicit cache modes. The callback's rendered prompt is unavailable.

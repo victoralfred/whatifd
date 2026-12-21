@@ -86,10 +86,13 @@ class _AuditLog:
         self._records: deque[SensitiveUnwrap] = deque(maxlen=maxlen)
         self._lock = threading.Lock()
         self._sealed = False
+        self.dropped = 0
 
     def record(self, event: SensitiveUnwrap) -> None:
         with self._lock:
             if not self._sealed:
+                if self._records.maxlen is not None and len(self._records) == self._records.maxlen:
+                    self.dropped += 1
                 self._records.append(event)
 
     def drain(self) -> list[SensitiveUnwrap]:
@@ -116,6 +119,7 @@ _REPORTED_REASONS = frozenset(
     {
         "adapter: normalize the recorded replay input and output",
         "selection: compare duplicate trace payloads within this snapshot",
+        "comparison: fingerprint recorded scorer inputs",
         "cli_pipeline.delta_fn: feed runner trace_input",
         "cli_pipeline.delta_fn: build ScoreCase.original_output",
         "cli_pipeline: restore recorded input context",
@@ -134,9 +138,9 @@ _REPORTED_CLASSIFICATIONS = frozenset(
 
 
 @contextmanager
-def sensitive_unwrap_scope() -> Iterator[_AuditLog]:
+def sensitive_unwrap_scope(*, max_records: int | None = None) -> Iterator[_AuditLog]:
     """Record unwraps for a single run, including context-aware workers."""
-    audit = _AuditLog()
+    audit = _AuditLog(maxlen=max_records)
     token = _run_audit.set(audit)
     try:
         yield audit
@@ -234,6 +238,11 @@ class Sensitive(Generic[T]):
             f"call .unwrap(reason=...) first or transform via "
             f"whatifd.serialization.redaction.redact()"
         )
+
+    def _payload_cost(self, limit: int, depth: int) -> int:
+        from whatifd.resources import payload_cost
+
+        return payload_cost(self._value, limit, depth=depth)
 
     def unwrap(self, *, reason: str, location: str | None = None) -> T:
         """Explicit unwrap. The reason argument is recorded and persisted

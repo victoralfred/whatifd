@@ -31,6 +31,7 @@ from collections.abc import Callable
 from typing import Any, TypeAlias
 
 from whatifd.report.models_v01 import REPORT_SCHEMA_URI, REPORT_SCHEMA_VERSION
+from whatifd.report.validation import ReportValidationError, validate_report
 
 RawReport: TypeAlias = dict[str, Any]
 """Wire-shape report dict pre-typed-instantiation. Named alias (vs bare
@@ -60,6 +61,7 @@ def _migrate_v0_1_to_v0_2(report: RawReport) -> RawReport:
     """
     upgraded = dict(report)
     upgraded["experiment_shape"] = "failure_rescue"
+    upgraded["runtime"] = {**report["runtime"], "experiment_shape": "failure_rescue"}
     upgraded["schema_version"] = "0.2"
     upgraded["schema_uri"] = REPORT_SCHEMA_URI
     return upgraded
@@ -81,14 +83,10 @@ def migrate_report(report: RawReport) -> tuple[RawReport, bool]:
 
     Raises `MigrationError` on structural problems.
     """
-    if not isinstance(report, dict):
-        raise MigrationError(f"report must be a JSON object, got {type(report).__name__}")
-
-    version = report.get("schema_version")
-    if version is None:
-        raise MigrationError("report missing required `schema_version` field")
-    if not isinstance(version, str):
-        raise MigrationError(f"`schema_version` must be a string, got {type(version).__name__}")
+    try:
+        version = validate_report(report)
+    except ReportValidationError as exc:
+        raise MigrationError(str(exc)) from exc
 
     if version == REPORT_SCHEMA_VERSION:
         return report, False
@@ -119,6 +117,10 @@ def migrate_report(report: RawReport) -> tuple[RawReport, bool]:
                 f"produced schema_version={after!r}. The migration "
                 f"function must advance the version."
             )
+        try:
+            validate_report(current)
+        except ReportValidationError as exc:
+            raise MigrationError(f"migration produced an invalid report: {exc}") from exc
         walked = True
 
     if current.get("schema_uri") != REPORT_SCHEMA_URI:

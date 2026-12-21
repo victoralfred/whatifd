@@ -101,6 +101,8 @@ class TraceSourceError(ValueError):
         INVALID_RESPONSE = "returned malformed data. Check the provider's export format."
         PAGINATION = "returned invalid pagination. Retry the export."
         PAGE_LIMIT = "exceeded the page budget. Narrow the export window."
+        SPAN_LIMIT = "exceeded the span budget. Narrow the export window."
+        PAYLOAD_LIMIT = "exceeded its payload byte budget. Narrow the export window."
         REQUEST_TIMEOUT = (
             "timed out while collecting the snapshot. Narrow the export window or retry."
         )

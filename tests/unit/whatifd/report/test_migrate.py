@@ -9,43 +9,25 @@ from whatifd.report.models_v01 import REPORT_SCHEMA_URI, REPORT_SCHEMA_VERSION
 
 
 class TestV01ToV02:
-    def test_injects_experiment_shape(self) -> None:
-        v0_1 = {
-            "schema_version": "0.1",
-            "schema_uri": "https://whatif.codes/schema/report/v0.1.json",
-            "verdict_state": "ship",
-        }
-        migrated, changed = migrate_report(v0_1)
+    def test_injects_experiment_shape(self, legacy_wire_report: dict) -> None:
+        migrated, changed = migrate_report(legacy_wire_report)
         assert changed is True
         assert migrated["experiment_shape"] == "failure_rescue"
-        assert migrated["schema_version"] == "0.2"
+        assert migrated["runtime"]["experiment_shape"] == "failure_rescue"
+        assert migrated["schema_version"] == REPORT_SCHEMA_VERSION
         assert migrated["schema_uri"] == REPORT_SCHEMA_URI
 
-    def test_preserves_other_fields(self) -> None:
-        v0_1 = {
-            "schema_version": "0.1",
-            "schema_uri": "https://whatif.codes/schema/report/v0.1.json",
-            "verdict_state": "dont_ship",
-            "cohort_results": [{"name": "failure"}],
-            "failures": [],
-        }
-        migrated, _ = migrate_report(v0_1)
-        assert migrated["verdict_state"] == "dont_ship"
-        assert migrated["cohort_results"] == [{"name": "failure"}]
-        assert migrated["failures"] == []
+    def test_preserves_other_fields(self, legacy_wire_report: dict) -> None:
+        migrated, _ = migrate_report(legacy_wire_report)
+        for field in ("verdict_state", "cohort_results", "failures"):
+            assert migrated[field] == legacy_wire_report[field]
 
 
 class TestIdempotence:
-    def test_v0_2_is_noop(self) -> None:
-        v0_2 = {
-            "schema_version": REPORT_SCHEMA_VERSION,
-            "schema_uri": REPORT_SCHEMA_URI,
-            "experiment_shape": "failure_rescue",
-            "verdict_state": "ship",
-        }
-        migrated, changed = migrate_report(v0_2)
+    def test_v0_2_is_noop(self, current_wire_report: dict) -> None:
+        migrated, changed = migrate_report(current_wire_report)
         assert changed is False
-        assert migrated is v0_2  # input returned unchanged
+        assert migrated is current_wire_report
 
 
 class TestChainIntegrity:
@@ -55,7 +37,7 @@ class TestChainIntegrity:
     """
 
     def test_migrator_returning_same_version_is_caught(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, legacy_wire_report: dict
     ) -> None:
         from whatifd.report import migrate as migrate_mod
 
@@ -65,14 +47,11 @@ class TestChainIntegrity:
 
         monkeypatch.setitem(migrate_mod._MIGRATIONS, "0.1", buggy)
         with pytest.raises(MigrationError, match="chain corruption"):
-            migrate_report(
-                {
-                    "schema_version": "0.1",
-                    "schema_uri": "https://whatif.codes/schema/report/v0.1.json",
-                }
-            )
+            migrate_report(legacy_wire_report)
 
-    def test_migrator_corrupting_version_is_caught(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_migrator_corrupting_version_is_caught(
+        self, monkeypatch: pytest.MonkeyPatch, legacy_wire_report: dict
+    ) -> None:
         from whatifd.report import migrate as migrate_mod
 
         def corrupt(report: dict) -> dict:
@@ -82,7 +61,7 @@ class TestChainIntegrity:
 
         monkeypatch.setitem(migrate_mod._MIGRATIONS, "0.1", corrupt)
         with pytest.raises(MigrationError, match="chain corruption"):
-            migrate_report({"schema_version": "0.1"})
+            migrate_report(legacy_wire_report)
 
 
 class TestStructuralErrors:
@@ -99,7 +78,7 @@ class TestStructuralErrors:
             migrate_report({"schema_version": 1})
 
     def test_unknown_source_version(self) -> None:
-        with pytest.raises(MigrationError, match="no migration path"):
+        with pytest.raises(MigrationError, match="unsupported report schema version"):
             migrate_report({"schema_version": "9.9"})
 
 
@@ -109,13 +88,8 @@ class TestRoundTripThroughTypedReport:
     structural reason `migrate_report` operates on dict, not on the
     typed ReportV01 (cardinal #6 boundary)."""
 
-    def test_v0_1_lacks_experiment_shape(self) -> None:
-        v0_1 = {
-            "schema_version": "0.1",
-            "schema_uri": "https://whatif.codes/schema/report/v0.1.json",
-        }
-        # Pre-migration v0.1 has no experiment_shape — confirms the field
-        # is genuinely a v0.2 addition, not an old field being renamed.
-        assert "experiment_shape" not in v0_1
-        migrated, _ = migrate_report(v0_1)
+    def test_v0_1_lacks_experiment_shape(self, legacy_wire_report: dict) -> None:
+        assert "experiment_shape" not in legacy_wire_report
+        assert "experiment_shape" not in legacy_wire_report["runtime"]
+        migrated, _ = migrate_report(legacy_wire_report)
         assert "experiment_shape" in migrated

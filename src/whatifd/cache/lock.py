@@ -249,8 +249,10 @@ def acquire_cache_lock(
     `psutil.NoSuchProcess`/`create_time` mismatch path).
     """
     # Lazy import — see module-level comment about issue #85's cycle.
+    from whatifd.cache.storage.local import require_local_cache
     from whatifd.serialization import canonical_json_bytes
 
+    require_local_cache(cache_root.resolve())
     lock_path = cache_root / _LOCK_FILENAME
     cache_root.mkdir(parents=True, exist_ok=True)
 

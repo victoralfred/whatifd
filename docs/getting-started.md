@@ -284,7 +284,10 @@ with open("report.json", "wb") as fh:
 
 Replace the deterministic `delta_fn` above with a closure over a real `Scorer`. Pattern from `tests/integration/test_real_adapters.py`:
 
-For `fork` and for `run_pipeline`, the decision layer expects a finite paired delta in `[-1, 1]`: candidate score minus original score on the same `[0, 1]` scale. A custom scorer should compare the two outputs under the same rubric or subtract their normalized scores. A standalone candidate score has different semantics. Invalid numeric results become `scorer_invalid_output` records and do not count as scored traces.
+For `fork` and for `run_pipeline`, the decision layer expects a finite paired delta in `[-1, 1]`: candidate score minus original score on the same `[0, 1]` scale. A custom scorer should compare the two outputs under the same rubric or subtract their normalized scores. A standalone candidate score has different semantics. A scorer adapter must return the input `ScoreCase.trace_id` in its
+`JudgeResult`. Invalid scores and results for a different trace become
+`scorer_invalid_output` records. Only accepted scores contribute to the
+judge identity reported for the decision.
 
 ```python
 from whatifd.contract import ReplayOutput, ScoreCase, TraceInput, TraceOutput

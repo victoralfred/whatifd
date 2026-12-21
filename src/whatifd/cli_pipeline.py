@@ -76,6 +76,7 @@ from whatifd.replay.closure_errors import (
     _ReplayStageError,
     _ScorerStructuralError,
     _ScorerUnavailableError,
+    is_paired_delta,
 )
 
 
@@ -243,8 +244,9 @@ def build_delta_fn(
         # The replayed side's tool_spans already arrive on `replayed_output`
         # from the runner. Tool-span content is `Sensitive[str]` and never
         # reaches the wire report (ReportV01 carries no tool spans).
+        expected_trace_id = rt.trace_id
         case = ScoreCase(
-            trace_id=rt.trace_id,
+            trace_id=expected_trace_id,
             cohort=rt.cohort,  # type: ignore[arg-type]
             input=trace_input,
             original_output=TraceOutput(text=original_response, tool_spans=list(rt.tool_spans)),
@@ -266,22 +268,24 @@ def build_delta_fn(
             raise ResourceLimitError("scorer_output_bytes", max_output_bytes) from None
         if execution is not None:
             execution.check()
+        if judge.trace_id != expected_trace_id:
+            raise _ScorerStructuralError(
+                message="The scorer returned a result for a different trace.",
+                reason="score_trace_mismatch",
+            )
+        delta = judge.score
+        if not is_paired_delta(delta):
+            raise _ScorerStructuralError(
+                message=(
+                    "Scorer returned JudgeResult(score=None)."
+                    if delta is None
+                    else "Expected a finite paired score delta in [-1, 1]."
+                ),
+                rationale_classification=judge.rationale.classification,
+            )
         if judge_observations is not None:
             judge_observations.record(judge)
-        if judge.score is None:
-            # Cardinal #1: structural scorer failure. The rationale
-            # is Sensitive[str]; surface its classification only
-            # (not the unwrapped text) in the exception message so
-            # the pipeline's `make_failure_record` doesn't bake
-            # rationale text into a FailureRecord.message field.
-            raise _ScorerStructuralError(
-                rationale_classification=judge.rationale.classification,
-                message=(
-                    "scorer returned JudgeResult(score=None); see rationale "
-                    f"(classification={judge.rationale.classification!r})"
-                ),
-            )
-        return judge.score
+        return delta
 
     # Document the closure's runner-shape on the returned callable
     # so a future debugger / tracer that inspects the function can

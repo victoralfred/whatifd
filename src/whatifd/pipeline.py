@@ -58,6 +58,7 @@ from whatifd.replay.closure_errors import (
     _ReplayStageError,
     _ScorerStructuralError,
     _ScorerUnavailableError,
+    is_paired_delta,
 )
 from whatifd.report.evidence import EvidenceCapture, Observation, ObservationState
 from whatifd.report.models_v01 import ReportV01
@@ -538,7 +539,7 @@ def _evaluate_trace(
         )
     try:
         delta = delta_fn(trace)
-        if not isinstance(delta, (int, float)) or isinstance(delta, bool) or not -1 <= delta <= 1:
+        if not is_paired_delta(delta):
             raise _ScorerStructuralError(message="Expected a finite paired score delta in [-1, 1].")
         return _TraceOutcome("scored", delta=delta)
     except (DeadlineExceededError, ExecutionStoppedError, ResourceLimitError, RunnerCleanupError):
@@ -568,8 +569,12 @@ def _evaluate_trace(
             elif isinstance(exc, _ScorerStructuralError):
                 state = "score_failed"
                 code = "scorer_invalid_output"
-                message = "The scorer returned a missing or invalid paired score."
-                details["reason"] = "invalid_paired_score"
+                message = (
+                    "The scorer returned a result for a different trace."
+                    if exc.reason == "score_trace_mismatch"
+                    else "The scorer returned a missing or invalid paired score."
+                )
+                details["reason"] = exc.reason
                 if exc.rationale_classification == "judge_rationale":
                     details["rationale_classification"] = "judge_rationale"
         return _TraceOutcome(

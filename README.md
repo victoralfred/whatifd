@@ -102,7 +102,7 @@ Before replay, `fork` applies each cohort’s limit and any exact `tag:<label>` 
 - **Tracers (reads from)**: Langfuse, Arize Phoenix / OpenInference, and Datadog LLM Observability (each a small read-only adapter package). LangSmith / OpenTelemetry GenAI are candidates for future adapters.
 - **Scorers (wraps)**: Inspect AI (real adapter shipped); pluggable via the scorer registry.
 - **Your agent (calls back into)**: a Python callable via `python:<module>:<attr>`, **or any language** via the [`exec:` runner lane](./docs/runner-contract-exec.md) — your replay entry point as a child process speaking a small NDJSON protocol over stdio (no SDK). Both satisfy the [runner contract](./docs/runner-contract.md); validate a runner with `whatifd exec-check`.
-- **Downstream of `whatifd`'s decisions**: your CI gates on the exit code — a `whatifd-fork` GitHub Action (`.github/actions/whatifd-fork/`) and a GitLab CI/CD component (`integrations/gitlab/`) wrap it with verdict comments + artifacts. Also composes with SLO platforms (Nobl9, Sloth, Honeycomb) and incident tooling.
+- **Downstream of `whatifd`'s decisions**: your CI gates on the exit code — a `whatifd-fork` GitHub Action (`.github/actions/whatifd-fork/`) and a GitLab CI/CD component (`integrations/gitlab/`) surface the verified verdict in CI and can post it on the review. Also composes with SLO platforms (Nobl9, Sloth, Honeycomb) and incident tooling.
 
 ## What `whatifd` is not
 

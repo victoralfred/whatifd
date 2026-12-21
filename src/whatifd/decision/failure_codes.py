@@ -205,9 +205,8 @@ _REGISTRY_BUILDER: dict[str, FailureCodeSpec] = {
         required_details=("provider",),
         retryable_default=False,
         description=(
-            "The scorer returned a value outside the expected range or "
-            "schema. Bug in the scorer prompt, the judge model output, or "
-            "the parser between them."
+            "The scorer returned a result for another trace or a value "
+            "outside the expected range or schema."
         ),
     ),
     # ----- decision stage -------------------------------------------------

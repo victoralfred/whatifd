@@ -23,6 +23,7 @@ NOT convention-based (`getattr` on attribute names).
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import Literal, TypeGuard
 
 from whatifd.types.primitives import JsonPrimitive
 
@@ -58,9 +59,21 @@ class _ScorerUnavailableError(Exception):
 class _ScorerStructuralError(Exception):
     """Missing or invalid scorer output, recorded without its raw value."""
 
-    def __init__(self, *, message: str, rationale_classification: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        message: str,
+        rationale_classification: str | None = None,
+        reason: Literal["invalid_paired_score", "score_trace_mismatch"] = "invalid_paired_score",
+    ) -> None:
         super().__init__(message)
         self.rationale_classification = rationale_classification
+        self.reason = reason
+
+
+def is_paired_delta(value: object) -> TypeGuard[int | float]:
+    """Accept real numeric paired deltas on the supported scale."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and -1 <= value <= 1
 
 
 __all__ = ["_ReplayStageError", "_ScorerStructuralError", "_ScorerUnavailableError"]

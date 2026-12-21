@@ -22,6 +22,12 @@ Format per entry:
 
 ## Open cascades (must resolve before schema freeze)
 
+### Follow-up audit W19/W20 — score identity and GitLab bundle verification
+
+**Score identity** Require each `JudgeResult.trace_id` to match its `ScoreCase`. A mismatched result was previously counted toward Ship. Record it as a score failure with a fixed reason and preserve the replay count. Report judge identity from accepted scores.
+
+**GitLab verdict** Check that the CLI exit, JSON result, and verified bundle agree. A Ship exit with no bundle previously passed the GitLab job. Invalid output maps to Inconclusive. The component uploads a verdict summary, and a trusted note writer publishes only the verified verdict and evaluated revision.
+
 ### Audit W17/W18 — doctrine completion and release verification
 
 **Review status** Match checker exit, structured verdict, and pinned PR revision before publishing. The advisory status and comment carry Claude's recommendation and reasons. The required check treats missing review evidence as an operational failure and asks humans to evaluate a valid Don't Ship or Inconclusive result.

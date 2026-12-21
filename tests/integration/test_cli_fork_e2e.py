@@ -940,3 +940,58 @@ def test_fork_concurrency_is_bounded_and_keeps_source_order(
     report = json.loads(Path(paths["report_json"]).read_text())
     assert [row["trace_id"] for row in report["failures"]] == ["trace-1", "trace-2"]
     assert {row["details"]["exception_type"] for row in report["failures"]} == {"RuntimeError"}
+
+
+@pytest.mark.parametrize(
+    ("wrong_count", "expected_exit", "expected_model"),
+    [(1, 0, "stub-judge"), (120, 2, "unavailable")],
+)
+def test_fork_excludes_scores_from_an_unrelated_trace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wrong_count: int,
+    expected_exit: int,
+    expected_model: str,
+) -> None:
+    _patch_source(monkeypatch, baseline=120)
+    original_score = StubScorer.score
+    scorer = StubScorer(score_fn=lambda _: 0.0)
+
+    def wrong_trace(self, case):
+        result = original_score(self, case)
+        if int(case.trace_id.removeprefix("baseline-")) < wrong_count:
+            case.trace_id = "unrelated-private-trace"
+            return result.model_copy(
+                update={
+                    "trace_id": "unrelated-private-trace",
+                    "judge_model_id": "fixture-stale-model",
+                }
+            )
+        return result
+
+    monkeypatch.setattr(StubScorer, "score", wrong_trace)
+    monkeypatch.setattr(whatifd.adapters, "build_scorer", lambda _cfg: scorer)
+    cfg_path = _write_config(tmp_path)
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    cfg["experiment_shape"] = "regression_check"
+    cfg["selection"] = {"baseline_cohort": {"limit": 120}}
+    cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+    exit_code, report = _fork_json(tmp_path, cfg_path)
+    assert exit_code == expected_exit
+    assert report["verdict_state"] == ("ship" if expected_exit == 0 else "inconclusive")
+    (cohort,) = report["cohort_results"]
+    assert (cohort["selected"], cohort["replayed"], cohort["scored"]) == (
+        120,
+        120,
+        120 - wrong_count,
+    )
+    assert report["methodology"]["judge"]["judge_model"] == expected_model
+    assert len(report["failures"]) == wrong_count
+    assert {failure["code"] for failure in report["failures"]} == {"scorer_invalid_output"}
+    assert {failure["details"]["reason"] for failure in report["failures"]} == {
+        "score_trace_mismatch"
+    }
+    assert "unrelated-private-trace" not in json.dumps(report)
+    assert "fixture-stale-model" not in json.dumps(report)
+    assert "unrelated-private-trace" not in (tmp_path / "verdict.md").read_text()

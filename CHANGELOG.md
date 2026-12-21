@@ -21,6 +21,9 @@ change is called out under `### Changed (BREAKING)`.
 
 ### Fixed
 
+- Count a judge result only when its trace ID matches the scored case and its paired delta is valid. Mismatches become score failures and do not affect judge provenance.
+- Verify report bundles before accepting GitLab CI verdicts. The component publishes only a verdict summary and can post a verified verdict note with a configured GitLab token.
+
 - Publish Claude doctrine recommendations with their reasons and validate the checker result before reporting completion. Invalid or missing review artifacts surface as an operational error.
 - Check every workspace release version and test fresh wheel installs against the committed dependency snapshot. The offline `whatifd demo` command demonstrates all three verdicts from the core wheel.
 

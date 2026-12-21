@@ -25,14 +25,15 @@ jobs:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v7
         with:
+          version: "0.13.5"
           python-version: "3.12"
           enable-cache: true
       - name: Install
-        run: uv sync --all-extras --dev --group workspace
+        run: uv sync --locked --all-packages --all-extras --group workspace --group build
       - name: Ruff lint
-        run: uv run ruff check .
+        run: uv run --no-sync ruff check .
       - name: Ruff format check
-        run: uv run ruff format --check .
+        run: uv run --no-sync ruff format --check .
       # Phase-tracking sentinel: cascade-catalog
       # "Monorepo workspace + whatifd-langfuse distribution (Phase 4B.1)"
       # mandates the `# TODO(4B.2): drop this comment when
@@ -76,55 +77,8 @@ jobs:
           fi
           echo "No pip-install typos found."
 
-      # Workspace version-parity gate: the three packages
-      # (whatifd, whatifd-langfuse, whatifd-inspect-ai) release
-      # together on a single `v*.*.*` tag push (see release.yml). A
-      # bump that touches one pyproject.toml but forgets the others
-      # would ship three distributions that disagree about which
-      # release they belong to — and PyPI version slots can't be
-      # republished, so the wrong-version distribution would be
-      # wrong forever. This step is structural (greps the three
-      # pyproject.toml files directly) so the gate runs even before
-      # `uv sync` would let the pytest-level parity test execute.
-      # Parse [project].version with tomllib (Python 3.11+ stdlib)
-      # rather than grep+sed: a future pyproject.toml that gains a
-      # second `version = ` line under a different table (e.g.,
-      # a tool config or a dependency pin) would silently confuse
-      # a regex-based extractor. The TOML parser is unambiguous.
-      # `uv run python` (not bare `python`) so the interpreter is the
-      # uv-managed one set up by `astral-sh/setup-uv@v7` above —
-      # consistent with every other Python invocation in this workflow
-      # and immune to any future change in the runner's default Python.
-      - name: Workspace version-parity sentinel
-        run: |
-          uv run python - <<'EOF'
-          import sys
-          import tomllib
-          from pathlib import Path
-
-          paths = {
-              "whatifd": Path("pyproject.toml"),
-              "whatifd-langfuse": Path("packages/whatifd-langfuse/pyproject.toml"),
-              "whatifd-inspect-ai": Path("packages/whatifd-inspect-ai/pyproject.toml"),
-          }
-          versions = {}
-          for name, path in paths.items():
-              with path.open("rb") as fh:
-                  data = tomllib.load(fh)
-              versions[name] = data["project"]["version"]
-              print(f"{name:20s} {versions[name]}")
-
-          distinct = set(versions.values())
-          if len(distinct) != 1:
-              print(
-                  "ERROR: workspace packages disagree on version. "
-                  "All three pyproject.toml [project].version fields must "
-                  "be bumped in lockstep — see RELEASING.md.",
-                  file=sys.stderr,
-              )
-              sys.exit(1)
-          print(f"Workspace version parity: OK ({distinct.pop()}).")
-          EOF
+      - name: Check release workspace versions
+        run: uv run --no-sync python scripts/check_release.py
 
       - name: Phase-marker sentinel (TODO(4B.2))
         run: |
@@ -148,12 +102,13 @@ jobs:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v7
         with:
+          version: "0.13.5"
           python-version: "3.12"
           enable-cache: true
       - name: Install
-        run: uv sync --all-extras --dev --group workspace
+        run: uv sync --locked --all-packages --all-extras --group workspace --group build
       - name: Mypy (core)
-        run: uv run mypy src
+        run: uv run --no-sync mypy src
       - name: Mypy (adapter packages, own configs)
         # Type-check each adapter package with its OWN [tool.mypy] config so
         # per-package strictness actually gates (e.g. phoenix/datadog enforce
@@ -162,7 +117,7 @@ jobs:
         run: |
           for pkg in whatifd-langfuse whatifd-phoenix whatifd-inspect-ai whatifd-datadog; do
             echo "::group::mypy $pkg"
-            uv run mypy --config-file "packages/$pkg/pyproject.toml" "packages/$pkg/src"
+            uv run --no-sync mypy --config-file "packages/$pkg/pyproject.toml" "packages/$pkg/src"
             echo "::endgroup::"
           done
 
@@ -179,19 +134,28 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v7
         with:
+          version: "0.13.5"
           python-version: ${{ matrix.python-version }}
           enable-cache: true
       - name: Install
-        run: uv sync --all-extras --dev --group workspace
+        run: uv sync --locked --all-packages --all-extras --group workspace --group build
       - name: Pytest
-        run: uv run pytest --cov=whatifd --cov-report=term-missing --cov-report=xml -v
+        run: uv run --no-sync pytest --cov=whatifd --cov-report=term-missing --cov-report=xml -v
       - name: Verify the credential-free OCI worker with synthetic inputs
         if: matrix.python-version == '3.12'
         env:
           WHATIFD_TEST_OCI_BASE: alpine:3.22
         run: |
           docker pull "$WHATIFD_TEST_OCI_BASE"
-          uv run pytest -q tests/integration/test_audit_isolated_runner.py
+          uv run --no-sync pytest -q tests/integration/test_audit_isolated_runner.py
+      - name: Verify fresh wheel installs and adapter extras
+        if: matrix.python-version == '3.12'
+        run: |
+          dist="$RUNNER_TEMP/whatifd-dist"
+          constraints="$RUNNER_TEMP/whatifd-constraints.txt"
+          uv build --all-packages --wheel --no-build-isolation --python .venv/bin/python --out-dir "$dist"
+          uv export --quiet --locked --all-packages --all-extras --no-emit-workspace --no-hashes -o "$constraints"
+          uv run --no-sync python scripts/check_release.py --wheels "$dist" "$constraints"
       - name: Upload coverage (3.12 only)
         if: matrix.python-version == '3.12'
         uses: actions/upload-artifact@v7
@@ -217,12 +181,13 @@ jobs:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v7
         with:
+          version: "0.13.5"
           python-version: "3.12"
           enable-cache: true
       - name: Install
-        run: uv sync --all-extras --dev --group workspace
+        run: uv sync --locked --all-packages --all-extras --group workspace --group build
       - name: Emit deterministic-subset bytes
-        run: uv run python tests/integration/_emit_determinism_artifact.py
+        run: uv run --no-sync python tests/integration/_emit_determinism_artifact.py
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:

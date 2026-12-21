@@ -22,39 +22,30 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: astral-sh/setup-uv@v7
         with:
+          version: "0.13.5"
           python-version: "3.12"
-          cache: pip
-      - name: Install project with all extras + pip-audit
+      - name: Audit the locked workspace dependency set
         run: |
-          python -m pip install --upgrade pip pip-audit
-          python -m pip install ".[langfuse,inspect,anthropic,dev]"
-      - name: Audit installed environment (excluding the project itself)
-        # whatifd is pre-release (not on PyPI); strip it from the audit list.
-        # pip 25+ outputs local non-editable installs as `whatifd @ file:///...`
-        # rather than `whatifd==0.0.1`, so match both forms via [ =@] after the
-        # package name.
-        # --strict fails the job on any vuln, including dev/test deps.
-        # To permit dev-only vulns, drop --strict and filter the JSON output.
-        run: |
-          pip freeze --exclude-editable | grep -vE '^whatifd[ =@]' > /tmp/audit-requirements.txt
-          pip-audit -r /tmp/audit-requirements.txt --strict
+          uv sync --locked --only-group security
+          requirements="$RUNNER_TEMP/whatifd-audit-requirements.txt"
+          uv export --quiet --locked --all-packages --all-extras --group workspace --group build --no-emit-workspace --no-hashes -o "$requirements"
+          uv run --no-sync pip-audit --strict --no-deps --disable-pip -r "$requirements"
 
   bandit:
     name: bandit (Python SAST)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - uses: astral-sh/setup-uv@v7
         with:
+          version: "0.13.5"
           python-version: "3.12"
-          cache: pip
-      - name: Install bandit
-        run: python -m pip install --upgrade pip "bandit[toml]"
+      - name: Install locked security tools
+        run: uv sync --locked --only-group security
       - name: Run bandit
-        # -ll = report medium+ severity; -ii = medium+ confidence.
-        run: bandit -r src/ -ll -ii -f txt
+        run: uv run --no-sync bandit -r src/ -ll -ii -f txt
 
   secrets-scan:
     name: gitleaks (secrets in history)

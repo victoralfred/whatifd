@@ -35,17 +35,28 @@ jobs:
           set -euo pipefail
           base_workflow="$(gh api "repos/$REPOSITORY/contents/.github/workflows/pr-review.yml?ref=$BASE_SHA" --jq .content | base64 --decode)"
           if ! grep -Fxq '  pull_request_target:' <<< "$base_workflow"; then
-            echo "::warning::Base-controlled review is unavailable on this base revision. Human review is required."
-            exit 0
+            echo "::error::Base-controlled review is unavailable on this base revision. Human review is required."
+            exit 1
           fi
           for attempt in {1..108}; do
-            state="$(gh api "repos/$REPOSITORY/commits/$HEAD_SHA/statuses" --paginate --slurp |
-              jq -r --arg base "$BASE_SHA" '[.[][] | select(.context == "whatifd/doctrine" and .creator.login == "github-actions[bot]" and (.description | endswith($base)))][0].state // "pending"')"
-            case "$state" in
-              success) exit 0 ;;
-              failure|error) echo "::error::The base-controlled doctrine review blocked this revision."; exit 1 ;;
+            result="$(gh api "repos/$REPOSITORY/commits/$HEAD_SHA/statuses" --paginate --slurp |
+              jq -r --arg base "$BASE_SHA" '
+                [.[][] | select(.context == "whatifd/doctrine" and .creator.login == "github-actions[bot]" and (.description // "" | endswith(" " + $base)))][0]
+                | if . == null or .state == "pending" then "pending"
+                  else [.state, (.description | rtrimstr(" " + $base))] | join(":") end')"
+            case "$result" in
+              success:ship) exit 0 ;;
+              failure:dont_ship)
+                echo "::warning::Claude recommends Don't Ship. Review the reasons in the PR comment."
+                exit 0 ;;
+              success:inconclusive)
+                echo "::warning::The doctrine review was Inconclusive. Human review is required."
+                exit 0 ;;
+              error:unavailable)
+                echo "::error::The trusted reviewer did not produce or publish a usable verdict."
+                exit 1 ;;
               pending) sleep 5 ;;
-              *) exit 1 ;;
+              *) echo "::error::The published doctrine status does not match its verdict."; exit 1 ;;
             esac
           done
           echo "::error::No matching base-controlled verdict was published."
@@ -67,11 +78,13 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: astral-sh/setup-uv@v7
         with:
+          version: "0.13.5"
           python-version: "3.12"
-      - name: Install base-controlled reviewer
-        run: python -m pip install ".[anthropic]"
+          enable-cache: false
+      - name: Install the base-controlled reviewer from the lock
+        run: uv sync --locked --no-dev --extra anthropic
       - name: Fetch the pull request as data
         env:
           GH_TOKEN: ${{ github.token }}
@@ -132,25 +145,41 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          rm -f -- .pr-review/verdict.json
           status=0
-          python tools/pr_checker.py --pr-json .pr-review/pr.json --diff-file .pr-review/pr.diff \
+          .venv/bin/python tools/pr_checker.py --pr-json .pr-review/pr.json --diff-file .pr-review/pr.diff \
             --head-revision "$HEAD_SHA" --base-revision "$BASE_SHA" \
             --output-json .pr-review/verdict.json >/dev/null 2>&1 || status=$?
           case "$status" in
-            0) echo 'verdict=ship' >> "$GITHUB_OUTPUT" ;;
-            1) echo 'verdict=dont_ship' >> "$GITHUB_OUTPUT" ;;
-            2) echo 'verdict=inconclusive' >> "$GITHUB_OUTPUT" ;;
-            *) exit 1 ;;
+            0) expected=ship ;;
+            1) expected=dont_ship ;;
+            2) expected=inconclusive ;;
+            *) echo "::error::Doctrine checker exited with unexpected status $status."; exit 1 ;;
           esac
-          details='{"summary":"The reviewer produced no structured response. Check the trusted workflow run and retry."}'
-          if [[ -s .pr-review/verdict.json ]] &&
-            projected="$(jq -sce "(if length == 1 then .[0] else null end) | ($PUBLIC_REVIEW_FILTER)" .pr-review/verdict.json 2>/dev/null)"; then
-            details="$projected"
+          # Exit 2 also covers CLI/setup errors. Only a matching, structured
+          # record is an advisory verdict. Never echo the original artifact.
+          record=.pr-review/verdict.json
+          if [[ ! -s "$record" ]] || (( $(wc -c < "$record") > 131072 )) ||
+            ! details="$(jq -sce --arg verdict "$expected" '
+              def strings: type == "array" and all(.[]; type == "string");
+              if length == 1 and (.[0] | type == "object" and
+                .state == $verdict and (.summary | type == "string" and test("\\S")) and
+                (.review_method | IN("claude", "local-rule", "claude-failed", "claude-parse-failed")) and
+                (.blocking_issues | strings) and (.suggestions | strings) and
+                (.cardinal_rule_citations | strings) and
+                ($verdict != "dont_ship" or (.blocking_issues | any(test("\\S")))) and
+                ($verdict == "inconclusive" or (.review_method | IN("claude", "local-rule"))))
+              then .[0] else error("invalid reviewer verdict") end
+              | ('"$PUBLIC_REVIEW_FILTER"')
+            ' "$record" 2>/dev/null)"; then
+            echo "::error::Doctrine checker exit $status did not have a usable matching verdict."
+            exit 1
           fi
-          printf 'details=%s\n' "$details" >> "$GITHUB_OUTPUT"
+          printf 'verdict=%s\ndetails=%s\n' "$expected" "$details" >> "$GITHUB_OUTPUT"
 
   publish:
     needs: review
+    if: always() && !cancelled() && github.event_name == 'pull_request_target' && github.event.pull_request.draft == false && github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
@@ -163,18 +192,27 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REVIEW_RESULT: ${{ needs.review.result }}
           VERDICT: ${{ needs.review.outputs.verdict }}
           DETAILS: ${{ needs.review.outputs.details }}
         run: |
           set -euo pipefail
           actual="$(gh pr view "$PR_NUMBER" --repo "$REPOSITORY" --json headRefOid --jq .headRefOid)"
           test "$actual" = "$HEAD_SHA"
+          if [[ "$REVIEW_RESULT" != success || -z "$DETAILS" ]]; then
+            VERDICT=unavailable
+          fi
           case "$VERDICT" in
             ship) state=success; label=Ship ;;
             dont_ship) state=failure; label="Don't Ship" ;;
             inconclusive) state=success; label="Inconclusive. Human review is required." ;;
-            *) exit 1 ;;
+            *) VERDICT=unavailable; state=error; label="Review unavailable. Human review is required."; DETAILS='' ;;
           esac
+          post_status() {
+            gh api --method POST "repos/$REPOSITORY/statuses/$HEAD_SHA" \
+              -f state="$1" -f context=whatifd/doctrine -f description="$2 $BASE_SHA" \
+              -f target_url="$GITHUB_SERVER_URL/$REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
+          }
           {
             printf '## Claude doctrine review\n\n**%s** · `%s`\n\n' "$label" "$HEAD_SHA"
             if [[ -n "$DETAILS" ]]; then
@@ -189,7 +227,9 @@ jobs:
             else
               printf 'No reviewer rationale was available. Check the trusted workflow run and retry.\n'
             fi
-          } | gh pr comment "$PR_NUMBER" --repo "$REPOSITORY" --body-file -
-          gh api --method POST "repos/$REPOSITORY/statuses/$HEAD_SHA" \
-            -f state="$state" -f context=whatifd/doctrine -f description="$VERDICT $BASE_SHA" \
-            -f target_url="$GITHUB_SERVER_URL/$REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
+          } | gh pr comment "$PR_NUMBER" --repo "$REPOSITORY" --body-file - || {
+            post_status error unavailable
+            echo "::error::Could not publish the doctrine review comment."
+            exit 1
+          }
+          post_status "$state" "$VERDICT"

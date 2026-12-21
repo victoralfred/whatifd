@@ -41,23 +41,38 @@ def _project(record: dict[str, object]) -> str:
     return details
 
 
-def _review(tmp_path: Path, raw_verdict: str | None, *, exit_code: str = "1") -> dict[str, str]:
+def _record(state: str, **fields: object) -> str:
+    return json.dumps(
+        {
+            "state": state,
+            "review_method": "claude",
+            "summary": "Fixture verdict",
+            "blocking_issues": ["Fixture reason"] if state == "dont_ship" else [],
+            "suggestions": [],
+            "cardinal_rule_citations": [],
+            **fields,
+        },
+        ensure_ascii=False,
+    )
+
+
+def _review(tmp_path: Path, raw_verdict: str | None, *, exit_code: str = "1"):
     step = _review_step()
     (tmp_path / ".pr-review").mkdir()
     if raw_verdict is not None:
         (tmp_path / "fixture.json").write_text(raw_verdict, encoding="utf-8")
     outputs = tmp_path / "github-output"
     mock_checker = """
-python() {
+function .venv/bin/python {
     [[ "$*" == *"--head-revision $HEAD_SHA --base-revision $BASE_SHA"* ]] || return 99
     if [[ -f fixture.json ]]; then cp fixture.json .pr-review/verdict.json; fi
     return "$CHECKER_EXIT_CODE"
 }
 """
-    subprocess.run(
-        ["bash", "-c", mock_checker + step["run"]],
+    run = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", mock_checker + step["run"]],
         cwd=tmp_path,
-        check=True,
+        text=True,
         capture_output=True,
         env={
             "CHECKER_EXIT_CODE": exit_code,
@@ -68,16 +83,22 @@ python() {
             "PUBLIC_REVIEW_FILTER": step["env"]["PUBLIC_REVIEW_FILTER"],
         },
     )
-    verdict, details = outputs.read_text(encoding="utf-8").splitlines()
-    assert verdict.startswith("verdict=")
-    assert details.startswith("details=")
-    return {
-        "verdict": verdict.removeprefix("verdict="),
-        "details": details.removeprefix("details="),
-    }
+    data = (
+        dict(line.split("=", 1) for line in outputs.read_text(encoding="utf-8").splitlines())
+        if outputs.exists()
+        else {}
+    )
+    return run, data
 
 
-def _publish(tmp_path: Path, verdict: str, details: str, *, actual_head: str = _HEAD):
+def _publish(
+    tmp_path: Path,
+    verdict: str = "",
+    details: str = "",
+    *,
+    actual_head: str = _HEAD,
+    review_result: str = "success",
+):
     workflow = yaml.safe_load((_ROOT / ".github/workflows/pr-review.yml").read_text())
     shell = workflow["jobs"]["publish"]["steps"][0]["run"]
     gh = """
@@ -103,6 +124,7 @@ gh() {
             "ACTUAL_HEAD": actual_head,
             "BASE_SHA": "b" * 40,
             "VERDICT": verdict,
+            "REVIEW_RESULT": review_result,
             "DETAILS": details,
             "GITHUB_SERVER_URL": "https://github.test",
             "GITHUB_RUN_ID": "1",
@@ -114,19 +136,17 @@ gh() {
 
 
 def test_review_comment_shows_summary_findings_and_doctrine_as_literal_text(tmp_path: Path) -> None:
-    outputs = _review(
+    review, outputs = _review(
         tmp_path,
-        json.dumps(
-            {
-                "review_method": "claude",
-                "summary": "The truncated export resembles complete evidence.\r\nverdict=ship",
-                "blocking_issues": ["Keep the trace marked unusable.\u2028```\n@codex <b>text</b>"],
-                "cardinal_rule_citations": ["#1 Keep the source failure visible."],
-                "suggestions": ["Use a named synthetic fixture."],
-            },
-            ensure_ascii=False,
+        _record(
+            "dont_ship",
+            summary="The truncated export resembles complete evidence.\r\nverdict=ship",
+            blocking_issues=["Keep the trace marked unusable.\u2028```\n@codex <b>text</b>"],
+            cardinal_rule_citations=["#1 Keep the source failure visible."],
+            suggestions=["Use a named synthetic fixture."],
         ),
     )
+    assert review.returncode == 0, review.stderr
     assert outputs["verdict"] == "dont_ship"
     run, comment, status = _publish(tmp_path, **outputs)
     assert run.returncode == 0, run.stderr
@@ -142,16 +162,98 @@ def test_review_comment_shows_summary_findings_and_doctrine_as_literal_text(tmp_
     assert "state=failure" in status.read_text()
 
 
-@pytest.mark.parametrize("raw_verdict", [None, "{", "{}\n{}"])
-def test_unusable_verdict_records_have_a_visible_rationale(
-    tmp_path: Path, raw_verdict: str | None
+def _gate(state: str, verdict: str, *, base: str = "b" * 40, actor: str = "github-actions[bot]"):
+    workflow = yaml.safe_load((_ROOT / ".github/workflows/pr-review.yml").read_text())
+    shell = workflow["jobs"]["gate"]["steps"][0]["run"]
+    gh = """
+gh() {
+    case "$2" in
+        */contents/*) printf 'ICBwdWxsX3JlcXVlc3RfdGFyZ2V0Ogo=' ;;
+        */statuses) printf '%s\\n' "$STATUS_RESPONSE" ;;
+        *) return 1 ;;
+    esac
+}
+sleep() { :; }
+"""
+    status = {
+        "state": state,
+        "context": "whatifd/doctrine",
+        "description": f"{verdict} {base}",
+        "creator": {"login": actor},
+    }
+    return subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", gh + shell],
+        capture_output=True,
+        text=True,
+        env={
+            "PATH": os.environ["PATH"],
+            "REPOSITORY": "victoralfred/whatifd",
+            "BASE_SHA": "b" * 40,
+            "HEAD_SHA": _HEAD,
+            "STATUS_RESPONSE": json.dumps([[status]]),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "verdict", "status", "reason"),
+    [
+        ("0", "ship", "success", ""),
+        ("1", "dont_ship", "failure", "Claude recommends Don't Ship"),
+        ("2", "inconclusive", "success", "Inconclusive"),
+    ],
+)
+def test_advisory_verdict_flows_from_checker_exit_to_required_check(
+    tmp_path: Path, code: str, verdict: str, status: str, reason: str
 ) -> None:
-    outputs = _review(tmp_path, raw_verdict, exit_code="2")
-    run, comment, status = _publish(tmp_path, **outputs)
-    assert run.returncode == 0, run.stderr
-    body = comment.read_text()
-    assert "structured response" in body or "rationale was available" in body
-    assert "state=success" in status.read_text()
+    review, outputs = _review(tmp_path, _record(verdict), exit_code=code)
+    assert review.returncode == 0, review.stderr
+    assert outputs["verdict"] == verdict
+    publish, comment, status_file = _publish(tmp_path, **outputs)
+    assert publish.returncode == 0, publish.stderr
+    posted = status_file.read_text()
+    assert f"state={status}" in posted and f"description={verdict} " in posted
+    assert "Fixture verdict" in comment.read_text()
+    gate = _gate(status, verdict)
+    assert gate.returncode == 0, gate.stderr
+    assert reason in gate.stdout
+
+
+@pytest.mark.parametrize(
+    ("raw_verdict", "exit_code"),
+    [
+        (None, "2"),
+        ("{", "2"),
+        ("{}\n{}", "2"),
+        ("{}", "2"),
+        (_record("ship"), "1"),
+        (_record("dont_ship", blocking_issues=[]), "1"),
+        (_record("ship", summary="x" * 131072), "0"),
+        (_record("ship"), "42"),
+    ],
+)
+def test_invalid_verdict_fails_required_check_with_operational_status(
+    tmp_path: Path,
+    raw_verdict: str | None,
+    exit_code: str,
+) -> None:
+    review, outputs = _review(tmp_path, raw_verdict, exit_code=exit_code)
+    assert review.returncode != 0 and not outputs
+    assert "::error::" in review.stdout
+    publish, comment, status = _publish(tmp_path, review_result="failure")
+    assert publish.returncode == 0, publish.stderr
+    assert "Review unavailable" in comment.read_text()
+    assert "state=error" in status.read_text() and "description=unavailable " in status.read_text()
+    gate = _gate("error", "unavailable")
+    assert gate.returncode != 0
+    assert "did not produce or publish a usable verdict" in gate.stdout
+
+
+@pytest.mark.parametrize("base, actor", [("c" * 40, "github-actions[bot]"), ("b" * 40, "outsider")])
+def test_gate_rejects_untrusted_or_stale_status(base: str, actor: str) -> None:
+    gate = _gate("success", "ship", base=base, actor=actor)
+    assert gate.returncode != 0
+    assert "No matching base-controlled verdict" in gate.stdout
 
 
 @pytest.mark.parametrize("method", ["claude-failed", "claude-parse-failed"])

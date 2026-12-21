@@ -42,23 +42,6 @@ from whatifd.diff import (
 )
 
 
-def _base_report(**overrides: object) -> dict[str, object]:
-    base: dict[str, object] = {
-        "verdict_state": "ship",
-        "schema_version": "v0.1",
-        "cohort_results": [],
-        "decision_findings": [],
-        "failures": [],
-    }
-    base.update(overrides)
-    return base
-
-
-# ---------------------------------------------------------------------------
-# load_report
-# ---------------------------------------------------------------------------
-
-
 class TestLoadReport:
     def test_missing_file(self, tmp_path: Path) -> None:
         with pytest.raises(DiffError, match="not found"):
@@ -79,104 +62,91 @@ class TestLoadReport:
     def test_unreadable_file_raises_diff_error(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Cardinal #1: OSError at the file-read boundary surfaces as
-        # typed DiffError, not a raw OSError. Mock-based because
-        # producing a real unreadable file portably (chmod 000) is
-        # flaky under test-runner privileges.
-        #
-        # The class-level monkeypatch is safe: pytest's `monkeypatch`
-        # fixture is function-scoped and auto-reverts at teardown,
-        # and pytest runs tests sequentially within a process by
-        # default (pytest-xdist isolates via separate processes, not
-        # concurrent threads). Per-instance scoping isn't practical
-        # for `Path.read_text`: `pathlib.PurePath` uses `__slots__`,
-        # so `monkeypatch.setattr(p, "read_text", ...)` raises
-        # `AttributeError: 'PosixPath' object attribute 'read_text'
-        # is read-only`. Class-level patch is the only option;
-        # parallelism concerns are addressed by pytest-xdist's
-        # process isolation above.
-        p = tmp_path / "ok.json"
-        p.write_text(json.dumps(_base_report()), encoding="utf-8")
+        import os
 
-        def _raise(*args: object, **kwargs: object) -> str:
-            raise OSError("simulated read failure")
+        path = tmp_path / "ok.json"
+        path.write_text("{}", encoding="utf-8")
+        original = os.open
 
-        monkeypatch.setattr(Path, "read_text", _raise)
+        def fail_for_report(filename, *args, **kwargs):
+            if filename == path:
+                raise PermissionError
+            return original(filename, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", fail_for_report)
         with pytest.raises(DiffError, match="cannot read"):
-            load_report(p)
+            load_report(path)
 
-    def test_round_trip(self, tmp_path: Path) -> None:
-        p = tmp_path / "ok.json"
-        p.write_text(json.dumps(_base_report()), encoding="utf-8")
-        data = load_report(p)
-        assert data["verdict_state"] == "ship"
-
-
-# ---------------------------------------------------------------------------
-# compute_diff
-# ---------------------------------------------------------------------------
+    def test_round_trip(self, tmp_path: Path, current_wire_report: dict) -> None:
+        path = tmp_path / "ok.json"
+        path.write_text(json.dumps(current_wire_report), encoding="utf-8")
+        assert load_report(path) == current_wire_report
 
 
 class TestComputeDiff:
-    def test_verdict_and_failures(self) -> None:
-        prev = _base_report(verdict_state="dont_ship", failures=[{"code": "x"}])
-        new = _base_report(verdict_state="ship")
+    def test_verdict_and_failures(self, current_wire_report: dict) -> None:
+        prev = {**current_wire_report, "verdict_state": "dont_ship"}
+        new = {**current_wire_report, "verdict_state": "ship", "failures": []}
         report = compute_diff(prev, new)
         assert report.verdict_state_prev == "dont_ship"
         assert report.verdict_state_new == "ship"
         assert report.failures_prev == 1
         assert report.failures_new == 0
 
-    def test_cohort_deltas_keyed_by_name(self) -> None:
-        prev = _base_report(
-            cohort_results=[
+    def test_cohort_deltas_keyed_by_name(self, current_wire_report: dict) -> None:
+        rows = current_wire_report["cohort_results"]
+        failure = next(row for row in rows if row["name"] == "failure")
+        prev = {
+            **current_wire_report,
+            "cohort_results": [
                 {
-                    "name": "failure",
+                    **failure,
                     "selected": 10,
                     "scored": 8,
                     "improved_count": 2,
                     "regressed_count": 1,
                     "unchanged_count": 5,
-                    "median_delta": "+0.05",
+                    "median_delta": "0.05",
                 }
-            ]
-        )
-        new = _base_report(
-            cohort_results=[
+            ],
+        }
+        new = {
+            **current_wire_report,
+            "cohort_results": [
                 {
-                    "name": "failure",
+                    **failure,
                     "selected": 10,
                     "scored": 9,
                     "improved_count": 5,
                     "regressed_count": 0,
                     "unchanged_count": 4,
-                    "median_delta": "+0.10",
+                    "median_delta": "0.10",
                 }
-            ]
-        )
+            ],
+        }
         report = compute_diff(prev, new)
         assert len(report.cohorts) == 1
         c = report.cohorts[0]
         assert c.name == "failure"
         assert (c.improved_prev, c.improved_new) == (2, 5)
-        assert (c.median_delta_prev, c.median_delta_new) == ("+0.05", "+0.10")
+        assert (c.median_delta_prev, c.median_delta_new) == ("0.05", "0.10")
 
-    def test_findings_added_and_removed(self) -> None:
-        prev = _base_report(
-            decision_findings=[{"code": "A", "severity": "warning", "message": "old"}]
-        )
-        new = _base_report(
-            decision_findings=[{"code": "B", "severity": "blocking", "message": "new"}]
-        )
+    def test_findings_added_and_removed(self, current_wire_report: dict) -> None:
+        template = current_wire_report["decision_findings"][0]
+        prev = {
+            **current_wire_report,
+            "decision_findings": [{**template, "code": "A", "severity": "info", "message": "old"}],
+        }
+        new = {
+            **current_wire_report,
+            "decision_findings": [
+                {**template, "code": "B", "severity": "blocks_all", "message": "new"}
+            ],
+        }
         report = compute_diff(prev, new)
         directions = {(f.code, f.direction) for f in report.findings}
         assert ("A", "removed") in directions
         assert ("B", "added") in directions
-
-
-# ---------------------------------------------------------------------------
-# render_diff_markdown
-# ---------------------------------------------------------------------------
 
 
 class TestRenderDiffMarkdown:

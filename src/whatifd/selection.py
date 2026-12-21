@@ -10,6 +10,14 @@ from whatifd.adapters.protocols import RawTrace
 from whatifd.config import SelectionConfig
 from whatifd.deadlines import remaining_seconds
 from whatifd.decision.finding_codes import make_decision_finding
+from whatifd.execution import active_metrics
+from whatifd.resources import (
+    DEFAULT_MAX_SOURCE_BYTES,
+    DEFAULT_MAX_SOURCE_TRACES,
+    DEFAULT_MAX_TRACE_BYTES,
+    ResourceLimitError,
+    payload_cost,
+)
 from whatifd.serialization.canonical import canonical_json_bytes
 from whatifd.types.finding import DecisionFinding
 from whatifd.types.primitives import JsonPrimitive
@@ -84,7 +92,7 @@ def select_traces(
     traces: Iterator[RawTrace],
     config: SelectionConfig | None,
     *,
-    observe_source: Callable[[str, bytes], None] | None = None,
+    observe_source: Callable[[RawTrace, bytes], None] | None = None,
 ) -> tuple[list[RawTrace], list[DecisionFinding]]:
     """Keep the first matching failures and a seeded sample of matching baselines.
 
@@ -101,18 +109,34 @@ def select_traces(
     units = dict.fromkeys(configs, 0)
     rng = random.Random(config.seed if config is not None else 42)
     scanned = 0
+    scanned_bytes = 0
+    max_traces = config.max_source_traces if config is not None else DEFAULT_MAX_SOURCE_TRACES
+    max_bytes = config.max_source_bytes if config is not None else DEFAULT_MAX_SOURCE_BYTES
+    max_trace_bytes = config.max_trace_bytes if config is not None else DEFAULT_MAX_TRACE_BYTES
     duplicate_rows = 0
     clustered_rows = 0
     unclustered_rows = 0
     seen: dict[str, bytes] = {}
     conflicts: set[str] = set()
     groups: set[tuple[str, str]] = set()
+    metrics = active_metrics.get()
 
     try:
         for index, trace in enumerate(traces):
             remaining_seconds()
-            if config is not None and index == config.max_source_traces:
-                raise SelectionScanLimitError(config.max_source_traces)
+            if index >= max_traces:
+                raise SelectionScanLimitError(max_traces)
+            available = max_bytes - scanned_bytes
+            try:
+                size = payload_cost(trace, min(available, max_trace_bytes))
+            except ResourceLimitError:
+                if available < max_trace_bytes:
+                    raise ResourceLimitError("source_bytes", max_bytes) from None
+                raise ResourceLimitError("trace_bytes", max_trace_bytes) from None
+            scanned_bytes += size
+            if metrics is not None:
+                metrics.add("source_traces")
+                metrics.add("trace_payload_bytes", size)
             scanned += 1
             try:
                 signature = _trace_signature(trace)
@@ -129,7 +153,7 @@ def select_traces(
                     {"row": scanned},
                 )
             if observe_source is not None:
-                observe_source(trace.trace_id, signature)
+                observe_source(trace, signature)
             previous = seen.get(trace.trace_id)
             if previous is not None:
                 duplicate_rows += 1

@@ -4,11 +4,28 @@ from __future__ import annotations
 
 import hmac
 import secrets
-from typing import Literal, Self
+from typing import TYPE_CHECKING, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from whatifd.serialization import canonical_json_bytes
+from whatifd.types.sensitive import Sensitive
+
+if TYPE_CHECKING:
+    from whatifd.adapters.protocols import RawTrace
+
+
+def _comparison_value(value: object) -> object:
+    if isinstance(value, Sensitive):
+        return _comparison_value(
+            value.unwrap(reason="comparison: fingerprint recorded scorer inputs")
+        )
+    if isinstance(value, dict):
+        return {key: _comparison_value(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_comparison_value(item) for item in value]
+    return value
+
 
 ObservationState = Literal["unusable", "replay_failed", "score_failed", "scored", "stage_unknown"]
 
@@ -55,19 +72,43 @@ class EvidenceFile(BaseModel):
 class EvidenceCapture:
     """Capture a run-local snapshot commitment and optionally keep decision inputs."""
 
-    def __init__(self, *, retain_observations: bool) -> None:
+    def __init__(self, *, retain_observations: bool, comparison_key: bytes | None = None) -> None:
         # A fresh secret keeps the commitment useful as a run identifier
         # without providing a dictionary check for raw trace IDs or content.
         self._snapshot = hmac.new(secrets.token_bytes(32), digestmod="sha256")
+        self._comparison = (
+            hmac.new(comparison_key, b"whatifd-comparison-v1/snapshot\0", "sha256")
+            if comparison_key is not None
+            else None
+        )
         self.snapshot_commitment: str | None = None
+        self.comparison_snapshot: str | None = None
         self.observations: list[Observation] | None = [] if retain_observations else None
         self.evaluation_complete = False
 
-    def observe_source(self, trace_id: str, signature: bytes) -> None:
-        self._snapshot.update(canonical_json_bytes([trace_id, signature.hex()]))
+    def observe_source(self, trace: RawTrace, signature: bytes) -> None:
+        record = canonical_json_bytes([trace.trace_id, signature.hex()])
+        self._snapshot.update(record)
+        if self._comparison is not None:
+            try:
+                # The scorer receives the full original tool spans. Their
+                # attributes and extension fields also affect comparability.
+                scorer_inputs = canonical_json_bytes(
+                    [
+                        [_comparison_value(span.attributes), _comparison_value(span.model_extra)]
+                        for span in trace.tool_spans
+                    ]
+                )
+            except (TypeError, ValueError, RecursionError):
+                self._comparison = None
+                return
+            self._comparison.update(record)
+            self._comparison.update(scorer_inputs)
 
     def finish_selection(self) -> None:
         self.snapshot_commitment = self._snapshot.hexdigest()
+        if self._comparison is not None:
+            self.comparison_snapshot = self._comparison.hexdigest()
 
     def to_file(self) -> EvidenceFile | None:
         if self.observations is None:

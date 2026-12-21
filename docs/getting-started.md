@@ -325,6 +325,57 @@ configured rubric fingerprint when available, and the effective cache
 mode. Persistent scorer caching is currently off in `fork`. Explicit
 requests for another cache mode appear in the report's limitations.
 
+## Resource budgets
+
+The built-in span adapters bound ingestion before grouping. The default
+limits are `source.max_spans: 50000` and `source.max_span_bytes: 67108864`.
+Datadog also limits each HTTP response page to 8 MiB before decoding.
+Set a narrow provider query window. Phoenix callbacks and other SDK-backed
+sources still own the memory they allocate before yielding a record.
+
+Selection streams records into cohort samples and accepts up to
+`selection.max_source_traces: 10000`,
+`selection.max_source_bytes: 67108864` across the snapshot, and
+`selection.max_trace_bytes: 2097152` per record. The per-record byte
+budget also applies after a replay or score callback returns. These byte
+budgets account for payload and per-node overhead. They are separate from
+process memory and should be set with headroom for the provider SDK and
+Python runtime. An exhausted budget returns Inconclusive.
+
+Replay and scoring are serial by default. With a thread-safe `python:`
+runner and scorer, set `execution.workers` between 1 and 16. Set
+`execution.replays_per_second` and `execution.scores_per_second` to match
+each provider's request budget, accounting for how many provider calls each
+callback makes. Rates apply to callback admissions across one run. Process
+runners use one worker. A terminal failure stops admissions while active
+callbacks remain subject to their own deadlines. A Python callback that
+ignores cancellation can still run until it returns.
+
+`execution.max_failure_records` caps trace failures retained for a complete
+verdict. The default is 10,000. Exceeding it publishes one run-level
+failure with no partial cohort decision. The bundle manifest records
+per-stage starts, completions, peak concurrency, cumulative elapsed
+microseconds, and counted source payloads. The persistent scorer-cache
+storage API supports local filesystems and rejects recognized shared mounts.
+
+## Comparing reports
+
+`whatifd diff PREVIOUS.json CURRENT.json` shows structural changes between
+schema-valid v0.1 or v0.2 reports. `whatifd report-migrate REPORT.json`
+validates the input and writes a validated v0.2 report. Both commands bound
+individual input files to 64 MiB and exit 2 on invalid input.
+
+For repeat experiments, set `WHATIFD_COMPARISON_KEY` to the same private
+32-byte hex-encoded key in both trusted evaluation jobs. Then run
+`whatifd diff --experiment PREVIOUS_BUNDLE CURRENT_BUNDLE`. It verifies bundle
+integrity, the ordered source snapshot and selection settings, and compatible
+scorer build, judge identity, policy, trust floor, and methodology. Each
+bundle needs a complete run and an identified judge. Live judge comparisons
+also require a pinned model version. Keep keys scoped to one project and use
+a stable, complete source export. The fingerprint covers the recorded replay
+inputs and the scorer entry point and configuration. Pin transitive code,
+provider behavior, and judge request inputs separately for reproducibility.
+
 ## Reading the verdict
 
 `report.verdict_state` is a closed string literal:

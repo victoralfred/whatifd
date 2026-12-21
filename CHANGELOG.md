@@ -21,6 +21,9 @@ change is called out under `### Changed (BREAKING)`.
 
 ### Fixed
 
+- Bound span and trace ingestion, add opt-in paced replay and scoring, and record execution metrics in report bundles. Failure-heavy runs stop before publishing a partial decision. Local cache entries are flushed and replaced atomically.
+- Validate report schemas and file sizes in `diff` and `report-migrate`. Add an opt-in experimental diff for bundles with matching snapshot, score, and decision provenance.
+
 - Fork reports record completed-run timing, adapter and runner provenance, effective cache behavior, and judge metadata. Forensic runs can retain redacted decision inputs for offline verdict verification.
 - Fork publishes a unique, schema-validated report bundle with an integrity manifest. Explicit JSON and Markdown paths must be distinct, and the GitHub Action verifies the bundle before accepting a verdict.
 - Datadog exports retain records on a terminal page with `meta.page: null`. Invalid or interrupted pagination stops the run before replay with an actionable diagnostic.

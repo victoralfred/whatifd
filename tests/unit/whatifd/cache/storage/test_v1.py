@@ -487,3 +487,44 @@ class TestMeta:
         path.write_text("{not valid json")
         with pytest.raises(CacheSchemaMismatchError, match="corrupted"):
             read_entry(tmp_path, key)
+
+
+def test_failed_replace_preserves_previous_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from dataclasses import replace
+
+    from whatifd.serialization import atomic
+
+    init_cache(tmp_path)
+    components = _components()
+    entry = _entry(components)
+    key = build_cache_key(components)
+    target = write_entry(tmp_path, key, entry)
+    previous = target.read_bytes()
+
+    def interrupt(_source, _target):
+        raise OSError("injected replacement failure")
+
+    monkeypatch.setattr(atomic.os, "replace", interrupt)
+    with pytest.raises(OSError, match="injected replacement failure"):
+        write_entry(tmp_path, key, replace(entry, created_at="2026-07-01T00:00:00Z"))
+    assert target.read_bytes() == previous
+    assert list(target.parent.iterdir()) == [target]
+
+
+def test_refuses_cache_initialization_on_shared_mount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from whatifd.cache.storage.local import SharedCacheStorageError
+
+    psutil = pytest.importorskip("psutil")
+    root = tmp_path / "cache"
+    monkeypatch.setattr(
+        psutil,
+        "disk_partitions",
+        lambda *, all: [SimpleNamespace(mountpoint=str(tmp_path), fstype="nfs4")],
+    )
+    with pytest.raises(SharedCacheStorageError, match="local filesystem"):
+        init_cache(root)
+    assert not root.exists()

@@ -38,20 +38,22 @@ signature is the stable contract.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
+from contextlib import closing, nullcontext
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
 from whatifd.adapters.protocols import RawTrace, TraceSkipReason, TraceSource, TraceSourceError
 from whatifd.cache.summary import CacheSummary
 from whatifd.config import SelectionConfig
-from whatifd.deadlines import Deadline, DeadlineExceededError, call_with_deadline
+from whatifd.deadlines import Deadline, DeadlineExceededError, bind_deadline, call_with_deadline
 from whatifd.decision.failure_codes import make_failure_record
 from whatifd.decision.finding_codes import make_decision_finding
 from whatifd.decision.floor import compute_cohort_floor_failures
 from whatifd.decision.guards.endpoint_evidence import SEVERE_DELTA, active_endpoints, endpoint_count
 from whatifd.decision.verdict import compute_verdict
 from whatifd.exec_runner import RunnerCleanupError
+from whatifd.execution import ExecutionControl, ExecutionStoppedError, collect_metrics
 from whatifd.replay.closure_errors import (
     _ReplayStageError,
     _ScorerStructuralError,
@@ -60,6 +62,7 @@ from whatifd.replay.closure_errors import (
 from whatifd.report.evidence import EvidenceCapture, Observation, ObservationState
 from whatifd.report.models_v01 import ReportV01
 from whatifd.report.projection import project_to_report_v01
+from whatifd.resources import DEFAULT_MAX_FAILURE_RECORDS, ResourceLimitError
 from whatifd.selection import SelectionError, select_traces
 from whatifd.statistical import (
     BOOTSTRAP_CI_LEVEL,
@@ -118,6 +121,8 @@ def run_pipeline(
     ingest_timeout_seconds: float | None = None,
     run_deadline: Deadline | None = None,
     evidence: EvidenceCapture | None = None,
+    execution: ExecutionControl | None = None,
+    max_failure_records: int = DEFAULT_MAX_FAILURE_RECORDS,
 ) -> ReportV01:
     """Drive the pipeline end-to-end and return a `ReportV01`.
 
@@ -136,7 +141,8 @@ def run_pipeline(
             if run_deadline is not None
             else Deadline.after("ingest", ingest_timeout_seconds)
         )
-    with sensitive_unwrap_scope() as audit:
+    metrics = execution.metrics if execution is not None else None
+    with sensitive_unwrap_scope(max_records=10_000) as audit, collect_metrics(metrics):
         try:
             report = _run_pipeline(
                 trace_source,
@@ -148,6 +154,8 @@ def run_pipeline(
                 ingest_deadline=ingest_deadline,
                 run_deadline=run_deadline,
                 evidence=evidence,
+                execution=execution,
+                max_failure_records=max_failure_records,
             )
             if run_deadline is not None:
                 run_deadline.remaining()
@@ -171,7 +179,27 @@ def run_pipeline(
             report = runner_cleanup_failure_report(
                 runtime=runtime, methodology=methodology, cache_summary=cache_summary
             )
-    return replace(report, runtime=replace(report.runtime, sensitive_unwraps=audit.drain()))
+        except ResourceLimitError as exc:
+            report = _blocked_run_report(
+                make_failure_record(
+                    "execution_resource_limit",
+                    id="execution_resource_limit",
+                    message=str(exc),
+                    details={"resource": exc.resource, "limit": exc.limit},
+                ),
+                runtime=runtime,
+                methodology=methodology,
+                cache_summary=cache_summary,
+            )
+    redaction = report.runtime.redaction
+    if audit.dropped:
+        redaction = {**redaction, "sensitive_unwrap_log_truncated": True}
+        if metrics is not None:
+            metrics.add("sensitive_unwraps_dropped", audit.dropped)
+    return replace(
+        report,
+        runtime=replace(report.runtime, sensitive_unwraps=audit.drain(), redaction=redaction),
+    )
 
 
 def runner_cleanup_failure_report(
@@ -292,6 +320,8 @@ def _run_pipeline(
     ingest_deadline: Deadline | None,
     run_deadline: Deadline | None,
     evidence: EvidenceCapture | None,
+    execution: ExecutionControl | None,
+    max_failure_records: int,
 ) -> ReportV01:
     def select_snapshot() -> tuple[list[RawTrace], list[DecisionFinding]]:
         return select_traces(
@@ -301,10 +331,13 @@ def _run_pipeline(
         )
 
     try:
-        if ingest_deadline is None:
-            raw_traces, selection_findings = select_snapshot()
-        else:
-            raw_traces, selection_findings = call_with_deadline(select_snapshot, ingest_deadline)
+        with execution.metrics.stage("ingest") if execution is not None else nullcontext():
+            if ingest_deadline is None:
+                raw_traces, selection_findings = select_snapshot()
+            else:
+                raw_traces, selection_findings = call_with_deadline(
+                    select_snapshot, ingest_deadline
+                )
     except (SelectionError, TraceSourceError) as exc:
         details: dict[str, JsonPrimitive]
         if isinstance(exc, TraceSourceError):
@@ -334,10 +367,16 @@ def _run_pipeline(
         scorer_id=methodology.judge.scorer,
         run_deadline=run_deadline,
         observations=evidence.observations if evidence is not None else None,
+        execution=execution,
+        max_failure_records=max_failure_records,
     )
-    verdict = _decide(
-        buckets, runtime.trust_floor, runtime.decision_policy, runtime.experiment_shape
-    )
+    with (
+        execution.metrics.stage("decision") if execution is not None else nullcontext(),
+        bind_deadline(run_deadline) if run_deadline is not None else nullcontext(),
+    ):
+        verdict = _decide(
+            buckets, runtime.trust_floor, runtime.decision_policy, runtime.experiment_shape
+        )
     recorded_tools = sum(
         any(span.kind.lower() == "tool" for span in trace.tool_spans) for trace in raw_traces
     )
@@ -385,34 +424,50 @@ def _bucket_by_cohort(
     scorer_id: str,
     run_deadline: Deadline | None = None,
     observations: list[Observation] | None = None,
+    execution: ExecutionControl | None = None,
+    max_failure_records: int = DEFAULT_MAX_FAILURE_RECORDS,
 ) -> tuple[tuple[_CohortBuckets, ...], list[FailureRecord], list[DecisionFinding]]:
     """Partition selected traces by outcome before computing counts and deltas."""
     counts_by_cohort: dict[str, Counter[ObservationState]] = {}
     deltas_by_cohort: dict[str, list[float]] = {}
     failure_ids_by_cohort: dict[str, list[str]] = {}
     failures: list[FailureRecord] = []
-    for index, rt in enumerate(traces, start=1):
+
+    def evaluate(item: tuple[int, RawTrace]) -> tuple[int, RawTrace, _TraceOutcome]:
+        index, trace = item
         if run_deadline is not None:
             run_deadline.remaining()
-        outcome = _evaluate_trace(rt, delta_fn, scorer_id, f"trace-{index}")
-        if observations is not None:
-            observations.append(
-                Observation(
-                    sequence=index,
-                    cohort=rt.cohort,
-                    state=outcome.state,
-                    delta=outcome.delta,
-                    failure_code=outcome.failure.code if outcome.failure is not None else None,
-                    recorded_tools=any(span.kind.lower() == "tool" for span in rt.tool_spans),
-                    recorded_context=rt.replay_context is not None,
+        return index, trace, _evaluate_trace(trace, delta_fn, scorer_id, f"trace-{index}")
+
+    def outcomes() -> Generator[tuple[int, RawTrace, _TraceOutcome], None, None]:
+        items = enumerate(traces, start=1)
+        if execution is None:
+            yield from map(evaluate, items)
+        else:
+            yield from execution.ordered_map(evaluate, items)
+
+    with closing(outcomes()) as evaluated:
+        for index, rt, outcome in evaluated:
+            if outcome.failure is not None:
+                if len(failures) >= max_failure_records:
+                    raise ResourceLimitError("failure_records", max_failure_records)
+                failures.append(outcome.failure)
+                failure_ids_by_cohort.setdefault(rt.cohort, []).append(outcome.failure.id)
+            counts_by_cohort.setdefault(rt.cohort, Counter())[outcome.state] += 1
+            if outcome.delta is not None:
+                deltas_by_cohort.setdefault(rt.cohort, []).append(outcome.delta)
+            if observations is not None:
+                observations.append(
+                    Observation(
+                        sequence=index,
+                        cohort=rt.cohort,
+                        state=outcome.state,
+                        delta=outcome.delta,
+                        failure_code=outcome.failure.code if outcome.failure is not None else None,
+                        recorded_tools=any(span.kind.lower() == "tool" for span in rt.tool_spans),
+                        recorded_context=rt.replay_context is not None,
+                    )
                 )
-            )
-        counts_by_cohort.setdefault(rt.cohort, Counter())[outcome.state] += 1
-        if outcome.delta is not None:
-            deltas_by_cohort.setdefault(rt.cohort, []).append(outcome.delta)
-        if outcome.failure is not None:
-            failures.append(outcome.failure)
-            failure_ids_by_cohort.setdefault(rt.cohort, []).append(outcome.failure.id)
 
     buckets = []
     accounting = []
@@ -486,7 +541,7 @@ def _evaluate_trace(
         if not isinstance(delta, (int, float)) or isinstance(delta, bool) or not -1 <= delta <= 1:
             raise _ScorerStructuralError(message="Expected a finite paired score delta in [-1, 1].")
         return _TraceOutcome("scored", delta=delta)
-    except (DeadlineExceededError, RunnerCleanupError):
+    except (DeadlineExceededError, ExecutionStoppedError, ResourceLimitError, RunnerCleanupError):
         raise
     except Exception as exc:
         details: dict[str, JsonPrimitive] = {

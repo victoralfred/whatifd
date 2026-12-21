@@ -273,6 +273,8 @@ def _build_langfuse_source(cfg: SourceConfig) -> TraceSource:
         ),
         from_start_time=cfg.langfuse_from,
         to_start_time=cfg.langfuse_to,
+        max_observations=cfg.max_spans,
+        max_observation_bytes=cfg.max_span_bytes,
     )
     return source
 
@@ -347,6 +349,8 @@ def _build_phoenix_source(cfg: SourceConfig) -> TraceSource:
         # iteration), not statically.
         spans_provider=provider,  # type: ignore[arg-type,unused-ignore]
         cohort_classifier=_default_classifier,
+        max_source_spans=cfg.max_spans,
+        max_source_bytes=cfg.max_span_bytes,
     )
     return source
 
@@ -422,7 +426,9 @@ def _build_datadog_source(cfg: SourceConfig) -> TraceSource:
     # exit code — never a leaked stack trace. `AdapterFactoryError` itself is
     # re-raised unwrapped.
     try:
-        client = DatadogExportClient(api_key=api_key, app_key=app_key, site=site)
+        client = DatadogExportClient(
+            api_key=api_key, app_key=app_key, site=site, max_export_bytes=cfg.max_span_bytes
+        )
         source: TraceSource = DatadogTraceSource(
             spans_provider=make_spans_provider(
                 client,
@@ -432,6 +438,8 @@ def _build_datadog_source(cfg: SourceConfig) -> TraceSource:
                 query=cfg.dd_query,
             ),
             cohort_classifier=_datadog_default_classifier,
+            max_source_spans=cfg.max_spans,
+            max_source_bytes=cfg.max_span_bytes,
         )
     except AdapterFactoryError:
         raise

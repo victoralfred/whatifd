@@ -24,12 +24,14 @@ https://docs.datadoghq.com/llm_observability/investigate/export_api/
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from math import isfinite
 
 from whatifd.adapters.protocols import TraceSourceError
 from whatifd.deadlines import remaining_seconds
+from whatifd.resources import DEFAULT_MAX_SOURCE_BYTES
 
 _LIST_PATH = "/api/v2/llm-obs/v1/spans/events"
 # The Export API caps `page[limit]` at 5000; default to a conservative page.
@@ -102,6 +104,8 @@ class DatadogExportClient:
     site: str = "datadoghq.com"
     timeout_seconds: float = 30.0
     max_pages: int = _DEFAULT_MAX_PAGES
+    max_page_bytes: int = 8 * 1024 * 1024
+    max_export_bytes: int = DEFAULT_MAX_SOURCE_BYTES
 
     @property
     def base_url(self) -> str:
@@ -112,6 +116,7 @@ class DatadogExportClient:
             "DD-API-KEY": self.api_key,
             "DD-APPLICATION-KEY": self.app_key,
             "Accept": "application/json",
+            "Accept-Encoding": "identity",
         }
 
     def iter_span_pages(
@@ -136,6 +141,8 @@ class DatadogExportClient:
 
         if page_limit < 1 or self.max_pages < 1:
             raise TraceSourceError(TraceSourceError.Reason.PAGINATION)
+        if self.max_page_bytes < 1 or self.max_export_bytes < 1:
+            raise TraceSourceError(TraceSourceError.Reason.PAYLOAD_LIMIT)
         if not isfinite(self.timeout_seconds) or self.timeout_seconds <= 0:
             raise TraceSourceError(TraceSourceError.Reason.REQUEST_TIMEOUT)
         limit = min(page_limit, _MAX_PAGE_LIMIT)
@@ -154,6 +161,7 @@ class DatadogExportClient:
         ) as http:
             cursor: str | None = None
             seen_cursors: set[str] = set()
+            bytes_left = self.max_export_bytes
             for page_number in range(1, self.max_pages + 1):
                 page_params = dict(params)
                 if cursor is not None:
@@ -165,9 +173,23 @@ class DatadogExportClient:
                     else min(remaining, self.timeout_seconds)
                 )
                 try:
-                    resp = http.get(_LIST_PATH, params=page_params, timeout=timeout)
-                    resp.raise_for_status()
-                    body: object = resp.json()
+                    with http.stream(
+                        "GET", _LIST_PATH, params=page_params, timeout=timeout
+                    ) as resp:
+                        resp.raise_for_status()
+                        if resp.headers.get("content-encoding", "identity") != "identity":
+                            raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE)
+                        limit_bytes = min(bytes_left, self.max_page_bytes)
+                        raw = bytearray()
+                        for chunk in resp.iter_bytes(chunk_size=65536):
+                            remaining_seconds()
+                            if len(raw) + len(chunk) > limit_bytes:
+                                raise TraceSourceError(TraceSourceError.Reason.PAYLOAD_LIMIT)
+                            raw.extend(chunk)
+                        bytes_left -= len(raw)
+                    body: object = json.loads(raw)
+                except TraceSourceError:
+                    raise
                 except httpx.HTTPStatusError as exc:
                     raise _http_error(exc.response.status_code) from None
                 except httpx.TimeoutException:

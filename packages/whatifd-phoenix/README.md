@@ -15,26 +15,37 @@ The adapter accepts plain span records and leaves authentication, querying, and 
 
 ```python
 from phoenix.client import Client
+from whatifd.adapters.protocols import TraceSourceError
 from whatifd_phoenix import PhoenixTraceSource
 
 client = Client(base_url="http://localhost:6006")
+span_limit = 5_000
 
 
 def spans_provider():
-    frame = client.spans.get_spans_dataframe(project_identifier="default")
-    if frame.index.name in ("context.span_id", "span_id") and frame.index.name not in frame.columns:
-        frame = frame.reset_index()
-    return frame.to_dict(orient="records")
+    frame = client.spans.get_spans_dataframe(project_identifier="default", limit=span_limit + 1)
+    if frame is None:
+        return
+    if len(frame) > span_limit:
+        raise TraceSourceError(TraceSourceError.Reason.SPAN_LIMIT)
+    index_name = frame.index.name
+    for index, row in frame.iterrows():
+        record = row.to_dict()
+        if index_name in ("context.span_id", "span_id"):
+            record.setdefault(index_name, index)
+        yield record
 
 
 def classify(spans):
     return "failure" if any(span.get("attributes.tag.failed") for span in spans) else "baseline"
 
 
-source = PhoenixTraceSource(spans_provider=spans_provider, cohort_classifier=classify)
+source = PhoenixTraceSource(
+    spans_provider=spans_provider, cohort_classifier=classify, max_source_spans=span_limit
+)
 ```
 
-Keep trace and span identifiers and parent links in the export. Use a query and page size that include the root and all of its children. The adapter also accepts records returned by `client.spans.get_spans()` and normalized OpenInference records.
+Keep trace and span identifiers and parent links in the export. Use a query and page size that include the root and all of its children. Limit the query in the client as shown because the SDK allocates the DataFrame before the adapter sees it. The adapter also accepts records returned by `client.spans.get_spans()` and normalized OpenInference records.
 
 | Meaning | DataFrame columns | Nested SDK records |
 |---|---|---|

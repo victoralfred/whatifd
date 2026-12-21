@@ -40,7 +40,6 @@ between two `ReportV01` JSON files.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,15 +47,12 @@ from types import MappingProxyType
 from typing import Any, Literal
 
 from whatifd.render import VERDICT_LABEL
+from whatifd.report.validation import ReportValidationError, validate_report
+from whatifd.serialization.load import RawReport, ReportLoadError, load_report_json
 
 
 class DiffError(Exception):
-    """Raised when one of the input report files cannot be read or
-    parsed. Distinct from a genuine ValueError on shape mismatch:
-    `DiffError` is the boundary error (file/path/parse), shape
-    issues bubble up as KeyError or AttributeError when the diff
-    walks an unexpected report.
-    """
+    """The input reports are invalid or cannot support the requested comparison."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,6 +105,7 @@ class DiffReport:
     failures_new: int
     cohorts: tuple[CohortDelta, ...]
     findings: tuple[FindingDelta, ...]
+    comparison: Literal["structural", "experiment"] = "structural"
 
     @property
     def is_empty(self) -> bool:
@@ -144,42 +141,95 @@ class DiffReport:
         return True
 
 
-def load_report(path: Path) -> dict[str, Any]:
-    """Read and parse a whatifd report JSON file.
-
-    Returns the raw dict — diff operates on the wire shape rather
-    than reconstructing `ReportV01` because (a) the diff is
-    presentational and doesn't need full Pydantic validation, and
-    (b) reading a v0.2 report into v0.1 types would fail
-    spuriously when the diff path is exactly the case operators
-    most need (cross-version comparison during migration).
-    """
-    if not path.exists():
-        raise DiffError(f"report file not found: {path}")
+def load_report(path: Path) -> RawReport:
+    """Read a size-bounded report JSON object."""
     try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise DiffError(f"cannot read {path}: {exc}") from exc
+        return load_report_json(path)
+    except ReportLoadError as exc:
+        raise DiffError(str(exc)) from exc
+
+
+def compute_diff(prev: RawReport, new: RawReport) -> DiffReport:
+    """Compare the fields of two schema-valid reports, including across versions."""
+    for label, report in (("previous", prev), ("new", new)):
+        try:
+            validate_report(report)
+        except ReportValidationError as exc:
+            raise DiffError(f"{label} report: {exc}") from exc
+    return _build_diff(prev, new, "structural")
+
+
+def compute_experiment_diff(prev: Path, new: Path) -> DiffReport:
+    """Compare two complete bundles with matching experiment provenance."""
+    from whatifd.report.bundle import BundleError, load_bundle_report
+
     try:
-        # `json.loads` is fine here: the banned-import lint targets
-        # `json.dumps` outside `whatifd/serialization/` (cardinal #5
-        # last-line redaction defense). Reading is unrestricted.
-        data = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise DiffError(f"JSON parse error in {path}: {exc}") from exc
-    if not isinstance(data, dict):
-        raise DiffError(f"report file {path} must parse to a mapping; got {type(data).__name__}")
-    return data
+        left_manifest, left = load_bundle_report(prev)
+        right_manifest, right = load_bundle_report(new)
+    except BundleError as exc:
+        raise DiffError(str(exc)) from exc
+
+    previous, current = left_manifest.comparison, right_manifest.comparison
+    if previous is None or current is None:
+        raise DiffError("Experimental comparison requires comparable fingerprints on both bundles.")
+    if previous.snapshot != current.snapshot:
+        raise DiffError(
+            "Snapshot fingerprints differ. Check the source snapshot and comparison key."
+        )
+    if previous.selection != current.selection:
+        raise DiffError("Source or cohort selection settings differ.")
+    if previous.scorer != current.scorer:
+        raise DiffError("Scorer build or configuration differs.")
+
+    for field in ("experiment_shape", "trust_floor", "decision_policy"):
+        if left[field] != right[field]:
+            raise DiffError(f"Experiment compatibility check failed for {field}.")
+    if (
+        left["runtime"]["source"] != right["runtime"]["source"]
+        or left_manifest.source_adapter_version != right_manifest.source_adapter_version
+        or left_manifest.source_sdk_version != right_manifest.source_sdk_version
+        or left["runtime"]["whatif_version"] != right["runtime"]["whatif_version"]
+        or left["runtime"]["environment"] != right["runtime"]["environment"]
+    ):
+        raise DiffError("Source adapter or whatifd environment differs.")
+
+    old_method, new_method = left["methodology"], right["methodology"]
+    for field in (
+        "unit_of_analysis",
+        "primary_metric",
+        "primary_endpoints",
+        "cohorts",
+        "bootstrap",
+        "multiplicity",
+        "effect_size",
+    ):
+        if old_method[field] != new_method[field]:
+            raise DiffError(f"Experiment methodology differs for {field}.")
+    old_judge, new_judge = old_method["judge"], new_method["judge"]
+    for judge in (old_judge, new_judge):
+        if judge["judge_model"] in {"", "unavailable", "multiple_models"} or (
+            judge["scorer"] != "stub-scorer" and not judge["judge_model_version"]
+        ):
+            raise DiffError("Experimental comparison requires one identified, pinned judge model.")
+    for field in (
+        "scorer",
+        "scorer_version",
+        "judge_provider",
+        "judge_model",
+        "judge_model_version",
+        "rubric_hash",
+        "rendered_prompt_hash",
+        "scorer_cache_mode",
+        "scorer_cache_enabled",
+    ):
+        if old_judge[field] != new_judge[field]:
+            raise DiffError(f"Judge compatibility check failed for {field}.")
+    return _build_diff(left, right, "experiment")
 
 
-def compute_diff(prev: dict[str, Any], new: dict[str, Any]) -> DiffReport:
-    """Build a `DiffReport` from two raw report dicts.
-
-    Missing fields raise `KeyError` — the diff requires both
-    inputs to be valid report shapes. Use `load_report` to surface
-    file-level errors as `DiffError`; shape errors are programmer
-    bugs upstream and propagate.
-    """
+def _build_diff(
+    prev: RawReport, new: RawReport, comparison: Literal["structural", "experiment"]
+) -> DiffReport:
     return DiffReport(
         verdict_state_prev=prev["verdict_state"],
         verdict_state_new=new["verdict_state"],
@@ -189,6 +239,7 @@ def compute_diff(prev: dict[str, Any], new: dict[str, Any]) -> DiffReport:
         failures_new=len(new.get("failures", [])),
         cohorts=_diff_cohorts(prev, new),
         findings=_diff_findings(prev, new),
+        comparison=comparison,
     )
 
 
@@ -295,6 +346,11 @@ def render_diff_markdown(report: DiffReport) -> str:
     or splices into a PR-comment surface."""
     lines: list[str] = []
     lines.append("# whatifd diff")
+    lines.append("")
+    if report.comparison == "experiment":
+        lines.append("Experimental comparison with matching recorded provenance.")
+    else:
+        lines.append("Structural comparison of report fields.")
     lines.append("")
 
     # Verdict transition

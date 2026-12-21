@@ -108,3 +108,19 @@ def test_export_fails_at_page_budget_if_cursor_remains(monkeypatch) -> None:
         list(client.iter_span_pages(from_ts="now-1h"))
     assert failure.value.reason is TraceSourceError.Reason.PAGE_LIMIT
     assert len(requests) == 1
+
+
+def test_page_byte_budget_is_checked_before_json_parsing(monkeypatch) -> None:
+    http_client = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kwargs: http_client(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, content=b"x" * 512)),
+            **kwargs,
+        ),
+    )
+    client = DatadogExportClient("fixture-key", "fixture-app", max_page_bytes=128)
+    with pytest.raises(TraceSourceError) as error:
+        next(client.iter_span_pages(from_ts="now-1h"))
+    assert error.value.reason is TraceSourceError.Reason.PAYLOAD_LIMIT

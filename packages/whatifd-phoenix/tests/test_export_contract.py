@@ -188,3 +188,26 @@ def test_phoenix_client_default_dataframe_export() -> None:
         source = PhoenixTraceSource(spans_provider=provider, cohort_classifier=_classify)
         [trace] = list(source.iter_traces())
     _check_trace(trace)
+
+
+@pytest.mark.parametrize("reason", ["SPAN_LIMIT", "PAYLOAD_LIMIT"])
+def test_export_aborts_before_projection_on_resource_limit(reason: str) -> None:
+    from whatifd.adapters.protocols import TraceSourceError
+
+    requested = []
+
+    def records():
+        for row in (_FRAME_ROOT, _FRAME_TOOL, _FRAME_ROOT):
+            requested.append(row)
+            yield row
+
+    source = PhoenixTraceSource(
+        spans_provider=records,
+        cohort_classifier=lambda _: pytest.fail("classified an incomplete snapshot"),
+        max_source_spans=1 if reason == "SPAN_LIMIT" else 50,
+        max_source_bytes=64 if reason == "PAYLOAD_LIMIT" else 4096,
+    )
+    with pytest.raises(TraceSourceError) as error:
+        next(source.iter_traces())
+    assert error.value.reason.name == reason
+    assert len(requested) == (2 if reason == "SPAN_LIMIT" else 1)

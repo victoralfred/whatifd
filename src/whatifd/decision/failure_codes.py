@@ -61,6 +61,13 @@ class FailureCodeSpec:
 
 
 _REGISTRY_BUILDER: dict[str, FailureCodeSpec] = {
+    "execution_resource_limit": FailureCodeSpec(
+        stage="decision",
+        default_scope="run",
+        required_details=("resource", "limit"),
+        retryable_default=False,
+        description="A data or diagnostic budget was reached before evaluation completed.",
+    ),
     "execution_deadline_exceeded": FailureCodeSpec(
         stage="decision",
         default_scope="run",

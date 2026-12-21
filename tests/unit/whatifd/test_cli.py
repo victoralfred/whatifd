@@ -399,58 +399,32 @@ class TestSubcommands:
         assert "vacuously clean" in _all_output(result)
 
     def test_diff_missing_file_exits_2(self, runner: CliRunner, tmp_path) -> None:
-        # File-level errors surface as DiffError → exit 2.
         new = tmp_path / "new.json"
-        new.write_text(
-            json.dumps(
-                {
-                    "verdict_state": "ship",
-                    "schema_version": "v0.1",
-                    "cohort_results": [],
-                    "decision_findings": [],
-                    "failures": [],
-                }
-            ),
-            encoding="utf-8",
-        )
         result = runner.invoke(app, ["diff", str(tmp_path / "missing.json"), str(new)])
         assert result.exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
         assert "not found" in _all_output(result)
 
-    def test_diff_renders_markdown(self, runner: CliRunner, tmp_path) -> None:
+    def test_diff_renders_markdown(
+        self, runner: CliRunner, tmp_path, legacy_wire_report: dict, current_wire_report: dict
+    ) -> None:
         prev = tmp_path / "prev.json"
         new = tmp_path / "new.json"
-        base = {
-            "schema_version": "v0.1",
-            "cohort_results": [],
-            "decision_findings": [],
-            "failures": [],
-        }
-        prev.write_text(json.dumps({**base, "verdict_state": "dont_ship"}), encoding="utf-8")
-        new.write_text(json.dumps({**base, "verdict_state": "ship"}), encoding="utf-8")
+        legacy_wire_report["verdict_state"] = "dont_ship"
+        current_wire_report["verdict_state"] = "ship"
+        prev.write_text(json.dumps(legacy_wire_report), encoding="utf-8")
+        new.write_text(json.dumps(current_wire_report), encoding="utf-8")
         result = runner.invoke(app, ["diff", str(prev), str(new)])
         assert result.exit_code == EXIT_SUCCESS
         out = _all_output(result)
         assert "# whatifd diff" in out
         assert "Don't Ship" in out and "Ship" in out
+        assert "Structural comparison" in out and "0.1" in out and "0.2" in out
 
-    def test_report_migrate_v0_1_to_v0_2(self, runner: CliRunner, tmp_path) -> None:
-        # v0.1 → v0.2 is structurally additive (experiment_shape).
-        # The CLI writes the upgraded report to <name>.v0.2.json and
-        # exits 0.
-        import json
-
+    def test_report_migrate_v0_1_to_v0_2(
+        self, runner: CliRunner, tmp_path, legacy_wire_report: dict
+    ) -> None:
         report = tmp_path / "report.json"
-        report.write_text(
-            json.dumps(
-                {
-                    "schema_version": "0.1",
-                    "schema_uri": "https://whatif.codes/schema/report/v0.1.json",
-                    "verdict_state": "ship",
-                }
-            ),
-            encoding="utf-8",
-        )
+        report.write_text(json.dumps(legacy_wire_report), encoding="utf-8")
         result = runner.invoke(app, ["report-migrate", str(report)])
         assert result.exit_code == EXIT_SUCCESS, _all_output(result)
         out_path = tmp_path / "report.v0.2.json"
@@ -459,20 +433,11 @@ class TestSubcommands:
         assert upgraded["schema_version"] == "0.2"
         assert upgraded["experiment_shape"] == "failure_rescue"
 
-    def test_report_migrate_already_current_is_noop(self, runner: CliRunner, tmp_path) -> None:
-        import json
-
+    def test_report_migrate_already_current_is_noop(
+        self, runner: CliRunner, tmp_path, current_wire_report: dict
+    ) -> None:
         report = tmp_path / "report.json"
-        report.write_text(
-            json.dumps(
-                {
-                    "schema_version": "0.2",
-                    "schema_uri": "https://whatif.codes/schema/report/v0.2.json",
-                    "experiment_shape": "failure_rescue",
-                }
-            ),
-            encoding="utf-8",
-        )
+        report.write_text(json.dumps(current_wire_report), encoding="utf-8")
         result = runner.invoke(app, ["report-migrate", str(report)])
         assert result.exit_code == EXIT_SUCCESS
         assert "No-op" in _all_output(result)
@@ -488,20 +453,11 @@ class TestSubcommands:
         result = runner.invoke(app, ["report-migrate", str(report)])
         assert result.exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
 
-    def test_report_migrate_in_place_overwrites_input(self, runner: CliRunner, tmp_path) -> None:
-        import json
-
+    def test_report_migrate_in_place_overwrites_input(
+        self, runner: CliRunner, tmp_path, legacy_wire_report: dict
+    ) -> None:
         report = tmp_path / "report.json"
-        report.write_text(
-            json.dumps(
-                {
-                    "schema_version": "0.1",
-                    "schema_uri": "https://whatif.codes/schema/report/v0.1.json",
-                    "verdict_state": "ship",
-                }
-            ),
-            encoding="utf-8",
-        )
+        report.write_text(json.dumps(legacy_wire_report), encoding="utf-8")
         result = runner.invoke(app, ["report-migrate", str(report), "--in-place"])
         assert result.exit_code == EXIT_SUCCESS, _all_output(result)
         assert not (tmp_path / "report.v0.2.json").exists()
@@ -509,42 +465,73 @@ class TestSubcommands:
         assert upgraded["schema_version"] == "0.2"
         assert upgraded["experiment_shape"] == "failure_rescue"
 
-    def _write_v01(self, path) -> None:
-        import json
-
-        path.write_text(
-            json.dumps(
-                {
-                    "schema_version": "0.1",
-                    "schema_uri": "https://whatif.codes/schema/report/v0.1.json",
-                    "verdict_state": "ship",
-                }
-            ),
-            encoding="utf-8",
-        )
-
-    def test_report_migrate_indents_by_default(self, runner: CliRunner, tmp_path) -> None:
+    def test_report_migrate_indents_by_default(
+        self, runner: CliRunner, tmp_path, legacy_wire_report: dict
+    ) -> None:
         # #79: the migrator artifact's audience is a human diffing v0.1 vs
         # v0.2, so the default output is multi-line indented JSON.
         report = tmp_path / "report.json"
-        self._write_v01(report)
+        report.write_text(json.dumps(legacy_wire_report), encoding="utf-8")
         result = runner.invoke(app, ["report-migrate", str(report)])
         assert result.exit_code == EXIT_SUCCESS, _all_output(result)
         text = (tmp_path / "report.v0.2.json").read_text(encoding="utf-8")
         assert "\n" in text.strip(), "default output should be multi-line (indented)"
         assert '  "experiment_shape"' in text, "indent=2 should pad keys"
 
-    def test_report_migrate_no_indent_is_compact(self, runner: CliRunner, tmp_path) -> None:
-        import json
-
+    def test_report_migrate_no_indent_is_compact(
+        self, runner: CliRunner, tmp_path, legacy_wire_report: dict
+    ) -> None:
         report = tmp_path / "report.json"
-        self._write_v01(report)
+        report.write_text(json.dumps(legacy_wire_report), encoding="utf-8")
         result = runner.invoke(app, ["report-migrate", str(report), "--no-indent"])
         assert result.exit_code == EXIT_SUCCESS, _all_output(result)
         text = (tmp_path / "report.v0.2.json").read_text(encoding="utf-8")
         # Compact canonical form: single line (plus the trailing newline)
         # and no ", " / ": " whitespace separators.
         assert text.strip().count("\n") == 0, "--no-indent should be single-line"
-        assert ", " not in text and ": " not in text
+        assert (
+            json.dumps(json.loads(text), separators=(",", ":"), ensure_ascii=False) == text.strip()
+        )
         # Same semantic content regardless of formatting.
         assert json.loads(text)["experiment_shape"] == "failure_rescue"
+
+
+@pytest.mark.parametrize("defect", ["missing_field", "duplicate_member", "nonfinite", "oversize"])
+def test_report_commands_reject_bad_input(
+    runner: CliRunner, tmp_path, current_wire_report: dict, defect: str
+) -> None:
+    from whatifd.serialization.load import MAX_REPORT_BYTES
+
+    valid = tmp_path / "valid.json"
+    valid.write_text(json.dumps(current_wire_report), encoding="utf-8")
+    broken = tmp_path / "broken.json"
+    if defect == "oversize":
+        with broken.open("wb") as stream:
+            stream.truncate(MAX_REPORT_BYTES + 1)
+        message = "report exceeds"
+    elif defect == "missing_field":
+        current_wire_report.pop("cohort_results")
+        broken.write_text(json.dumps(current_wire_report), encoding="utf-8")
+        message = "does not conform to schema"
+    else:
+        text = valid.read_text(encoding="utf-8")
+        repeated = '"schema_version": "0.2",'
+        invalid = '"runtime": NaN,'
+        broken.write_text("{" + (repeated if defect == "duplicate_member" else invalid) + text[1:])
+        message = "JSON parse error"
+
+    before = broken.stat()
+    for args in (
+        ["diff", str(broken), str(valid)],
+        ["report-migrate", str(broken), "--in-place"],
+    ):
+        result = runner.invoke(app, args)
+        assert result.exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
+        assert message in _all_output(result)
+        assert "# whatifd diff" not in result.stdout
+    after = broken.stat()
+    assert (after.st_ino, after.st_mtime_ns, after.st_size) == (
+        before.st_ino,
+        before.st_mtime_ns,
+        before.st_size,
+    )

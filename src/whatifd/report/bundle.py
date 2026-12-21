@@ -9,28 +9,32 @@ import stat
 from collections import Counter
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from functools import lru_cache
-from importlib.resources import files
 from pathlib import Path
 from tempfile import mkdtemp
 from typing import TYPE_CHECKING, Annotated, Literal
 from urllib.parse import quote
 from uuid import uuid4
 
-from jsonschema import Draft202012Validator  # type: ignore[import-untyped, unused-ignore]
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from whatifd.render.markdown import render_full_report
+from whatifd.report.comparability import ComparisonFingerprint
 from whatifd.report.evidence import EvidenceFile
 from whatifd.report.models_v01 import REPORT_SCHEMA_VERSION, VerdictState
 from whatifd.report.run_provenance import RunnerBuild
+from whatifd.report.validation import ReportValidationError, validate_report
 from whatifd.serialization import (
     assert_no_unredacted_sensitive,
     canonical_json_bytes,
     encode_report_v01,
 )
 from whatifd.serialization.encoder import WhatifJSONEncoder
-from whatifd.serialization.load import RawReport, ReportLoadError, decode_report_json
+from whatifd.serialization.load import (
+    MAX_REPORT_BYTES,
+    RawReport,
+    ReportLoadError,
+    decode_report_json,
+)
 from whatifd.types.manifest import ExperimentShape
 from whatifd.types.policy import DecisionPolicy, TrustFloor
 
@@ -43,7 +47,6 @@ _REPORT_JSON = "report.json"
 _REPORT_MD = "report.md"
 _MANIFEST = "manifest.json"
 _EVIDENCE = "evidence.json"
-_MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
 Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
 
@@ -63,6 +66,8 @@ class BundleManifest(BaseModel):
     source_sdk_version: str | None
     requested_scorer_cache_mode: Literal["off", "auto", "on", "read_only", "refresh"]
     sha256: dict[str, Digest]
+    comparison: ComparisonFingerprint | None = None
+    execution_metrics: dict[str, int] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +193,8 @@ def publish_bundle(
     requested_scorer_cache_mode: Literal["off", "auto", "on", "read_only", "refresh"],
     snapshot_commitment: str | None,
     evidence: EvidenceFile | None,
+    comparison: ComparisonFingerprint | None = None,
+    execution_metrics: dict[str, int] | None = None,
     output_json: Path | None = None,
     output_md: Path | None = None,
 ) -> PublishedBundle:
@@ -212,6 +219,8 @@ def publish_bundle(
         source_sdk_version=source_sdk_version,
         requested_scorer_cache_mode=requested_scorer_cache_mode,
         sha256={name: hashlib.sha256(data).hexdigest() for name, data in artifacts.items()},
+        comparison=comparison,
+        execution_metrics=execution_metrics or {},
     )
     outputs = []
     if output_json is not None:
@@ -239,18 +248,15 @@ def _read_artifact(path: Path) -> bytes:
         raise BundleError(f"{path.name} must be a regular bundle file.")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        metadata = os.fstat(stream.fileno())
+        if not stat.S_ISREG(metadata.st_mode):
             raise BundleError(f"{path.name} must be a regular bundle file.")
-        data = stream.read(_MAX_ARTIFACT_BYTES + 1)
-    if len(data) > _MAX_ARTIFACT_BYTES:
+        if metadata.st_size > MAX_REPORT_BYTES:
+            raise BundleError(f"{path.name} exceeds the bundle file size limit.")
+        data = stream.read(MAX_REPORT_BYTES + 1)
+    if len(data) > MAX_REPORT_BYTES:
         raise BundleError(f"{path.name} exceeds the bundle file size limit.")
     return data
-
-
-@lru_cache(maxsize=1)
-def _report_validator() -> Draft202012Validator:
-    schema = files("whatifd.report").joinpath("schema", f"v{REPORT_SCHEMA_VERSION}.schema.json")
-    return Draft202012Validator(decode_report_json(schema.read_bytes(), label="report schema"))
 
 
 def _read_verified_bundle(directory: Path) -> tuple[BundleManifest, RawReport, EvidenceFile | None]:
@@ -266,8 +272,12 @@ def _read_verified_bundle(directory: Path) -> tuple[BundleManifest, RawReport, E
             if hashlib.sha256(data).hexdigest() != manifest.sha256[name]:
                 raise BundleError(f"{name} does not match the manifest digest.")
         report = decode_report_json(artifacts[_REPORT_JSON])
-        if not _report_validator().is_valid(report):
-            raise BundleError("Report JSON does not conform to the whatifd report schema.")
+        try:
+            validate_report(report, expected_version=REPORT_SCHEMA_VERSION)
+        except ReportValidationError as exc:
+            raise BundleError(
+                f"Report JSON does not conform to the whatifd report schema: {exc}"
+            ) from None
         if (
             report["verdict_state"] != manifest.verdict
             or report["runtime"]["config_hash"] != manifest.config_hash
@@ -283,6 +293,12 @@ def _read_verified_bundle(directory: Path) -> tuple[BundleManifest, RawReport, E
     except (OSError, ReportLoadError, ValidationError):
         raise BundleError("The bundle is missing a readable, valid artifact.") from None
     return manifest, report, evidence
+
+
+def load_bundle_report(directory: Path) -> tuple[BundleManifest, RawReport]:
+    """Load the report and its provenance after verifying bundle integrity."""
+    manifest, report, _ = _read_verified_bundle(directory)
+    return manifest, report
 
 
 def verify_bundle(directory: Path) -> BundleManifest:

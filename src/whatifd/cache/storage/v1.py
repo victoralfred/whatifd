@@ -78,8 +78,10 @@ from pathlib import Path
 from typing import Any, TypeAlias
 
 from whatifd.cache.keying import CACHE_KEY_VERSION, CacheKeyComponents
+from whatifd.cache.storage.local import require_local_cache
 from whatifd.exceptions import InvariantViolationError
 from whatifd.serialization import canonical_json_bytes
+from whatifd.serialization.atomic import atomic_write
 from whatifd.types.primitives import JsonPrimitive
 
 CACHE_SCHEMA_VERSION = "v1"
@@ -208,8 +210,9 @@ def init_cache(root: Path) -> CacheMeta:
     automatic. (DATA condition: the disk says one version, we expect
     another. The caller did everything right.)
     """
-    root.mkdir(parents=True, exist_ok=True)
-    (root / _ENTRIES_DIRNAME).mkdir(exist_ok=True)
+    require_local_cache(root.resolve())
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (root / _ENTRIES_DIRNAME).mkdir(mode=0o700, exist_ok=True)
     meta_path = root / _META_FILENAME
     if meta_path.exists():
         meta = read_meta(root)
@@ -239,6 +242,7 @@ def read_meta(root: Path) -> CacheMeta:
     a file missing required top-level keys — both are DATA conditions
     per cardinal #1: the disk surprised us, not a programmer bug.
     """
+    require_local_cache(root.resolve())
     meta_path = root / _META_FILENAME
     text = meta_path.read_text(encoding="utf-8")  # FileNotFoundError surfaces
     try:
@@ -283,9 +287,10 @@ def write_entry(root: Path, key: str, entry: CacheEntry) -> Path:
         )
     digest = _digest_from_key(key)
     shard_dir = root / _ENTRIES_DIRNAME / digest[:2]
-    shard_dir.mkdir(parents=True, exist_ok=True)
+    require_local_cache(root.resolve())
+    shard_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     entry_path = shard_dir / f"{digest}.json"
-    entry_path.write_bytes(canonical_json_bytes(_entry_to_dict(entry)))
+    atomic_write(entry_path, canonical_json_bytes(_entry_to_dict(entry)))
     return entry_path
 
 
@@ -301,6 +306,7 @@ def read_entry(root: Path, key: str) -> CacheEntry | None:
     programmer bug, not a data condition.
     """
     digest = _digest_from_key(key)
+    require_local_cache(root.resolve())
     entry_path = root / _ENTRIES_DIRNAME / digest[:2] / f"{digest}.json"
     if not entry_path.exists():
         return None
@@ -443,7 +449,7 @@ def _write_meta(root: Path, meta: CacheMeta) -> None:
         "created_at": meta.created_at,
         **meta.extra,
     }
-    (root / _META_FILENAME).write_bytes(canonical_json_bytes(payload))
+    atomic_write(root / _META_FILENAME, canonical_json_bytes(payload))
 
 
 def _utc_now_iso() -> str:

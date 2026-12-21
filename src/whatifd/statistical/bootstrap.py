@@ -47,6 +47,8 @@ import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from whatifd.deadlines import remaining_seconds
+
 
 @dataclass(frozen=True, slots=True)
 class BootstrapResult:
@@ -138,6 +140,7 @@ def paired_percentile_bootstrap(
     # Bootstrap distribution of the median statistic.
     bootstrap_medians: list[float] = []
     for _ in range(resamples):
+        remaining_seconds()
         # Paired resample with replacement: draw n indices, take
         # the corresponding deltas. Each draw preserves the paired-
         # trace unit (cardinal #10: the unit of analysis is the

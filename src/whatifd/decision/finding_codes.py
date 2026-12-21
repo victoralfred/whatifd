@@ -74,6 +74,13 @@ class FindingCodeSpec:
 
 
 _REGISTRY_BUILDER: dict[str, FindingCodeSpec] = {
+    "execution_resource_limit": FindingCodeSpec(
+        severity="blocks_all",
+        message_template="run reached its {resource} limit ({limit})",
+        required_details=("resource", "limit"),
+        derived_from_failures_expectation="always",
+        description="A bounded evaluation stopped before it could produce complete evidence.",
+    ),
     "replay_recording_coverage": FindingCodeSpec(
         severity="info",
         message_template="{recorded_tool_traces} traces have recorded tool calls",

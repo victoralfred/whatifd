@@ -41,7 +41,7 @@ dev = [
   # install of `whatifd-langfuse[dev]` (without the parent's pin)
   # MUST get the same cap; that's why the constraint is repeated
   # here, not just in the root.
-  "vcrpy>=8.0,<9.0",
+  "vcrpy>=8.0,<10.0",
   # `pytest-asyncio` is intentionally NOT listed here. v0.1.0 of
   # this adapter is purely synchronous. The Langfuse SDK exposes
   # async client surfaces (`AsyncLangfuseAPI`) that v0.2+ may add

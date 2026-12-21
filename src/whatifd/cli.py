@@ -70,6 +70,7 @@ from whatifd.config import (
     format_validation_errors,
     load_config,
 )
+from whatifd.demo import DemoScenario
 from whatifd.diff import (
     DiffError,
     compute_diff,
@@ -218,6 +219,34 @@ def fork(
     raise typer.Exit(code=exit_code)
 
 
+@app.command()
+def demo(
+    scenario: Annotated[DemoScenario, typer.Argument(help="Synthetic verdict to demonstrate.")],
+    print_paths: Annotated[
+        bool, typer.Option(help="Print the generated bundle paths as JSON.")
+    ] = False,
+) -> None:
+    """Run an offline synthetic demo. Exit 0 for Ship, 1 for Don't Ship, or 2 for Inconclusive."""
+    cfg = WhatifConfig.model_validate(
+        {
+            "source": {"adapter": "stub"},
+            "target": {"runner": "python:whatifd.demo:replay"},
+            "selection": {"baseline_cohort": {"limit": 80}},
+            "change": {"system_prompt": scenario.value},
+            "scorer": {"adapter": "stub"},
+            "experiment_shape": "regression_check",
+            "decision": {},
+            "reporting": {},
+            "timeouts": {},
+        }
+    )
+    proof = assert_two_affirmation(cfg, cli_profile=None)
+    typer.echo("whatifd: offline demonstration using synthetic traces and scores.", err=True)
+    raise typer.Exit(
+        code=_run_fork_pipeline(cfg, proof, demo_scenario=scenario, print_paths=print_paths)
+    )
+
+
 def _compute_config_hash(cfg: WhatifConfig) -> str:
     """Compute a deterministic sha256 over the validated config.
 
@@ -262,6 +291,7 @@ def _run_fork_pipeline(
     output_md: Path | None = None,
     print_paths: bool = False,
     require_isolated_runner: bool = False,
+    demo_scenario: DemoScenario | None = None,
 ) -> int:
     """Evaluate the resolved run and publish a validated report bundle."""
     if not isinstance(proof, TwoAffirmationProof):
@@ -280,6 +310,7 @@ def _run_fork_pipeline(
     from whatifd.cache.summary import CachePolicySnapshot, CacheSummary
     from whatifd.cli_pipeline import build_delta_fn
     from whatifd.deadlines import Deadline, DeadlineExceededError, call_with_deadline
+    from whatifd.demo import demo_scorer, demo_source
     from whatifd.exec_runner import RunnerCleanupError
     from whatifd.execution import ExecutionControl
     from whatifd.pipeline import run_pipeline, runner_cleanup_failure_report
@@ -309,7 +340,7 @@ def _run_fork_pipeline(
     started_at = datetime.datetime.now(datetime.UTC)
     started_clock = monotonic()
     try:
-        key = comparison_key()
+        key = comparison_key() if demo_scenario is None else None
     except ValueError as exc:
         typer.echo(f"whatifd: {exc}", err=True)
         return EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
@@ -339,8 +370,12 @@ def _run_fork_pipeline(
         scores_per_second=cfg.execution.scores_per_second,
     )
     try:
-        trace_source = call_with_deadline(lambda: build_trace_source(cfg.source), run_deadline)
-        scorer = call_with_deadline(lambda: build_scorer(cfg.scorer), run_deadline)
+        if demo_scenario is None:
+            trace_source = call_with_deadline(lambda: build_trace_source(cfg.source), run_deadline)
+            scorer = call_with_deadline(lambda: build_scorer(cfg.scorer), run_deadline)
+        else:
+            trace_source = demo_source(demo_scenario)
+            scorer = demo_scorer()
         scorer_metadata = call_with_deadline(scorer.adapter_metadata, run_deadline)
         source_metadata = call_with_deadline(trace_source.adapter_metadata, run_deadline)
         loaded_runner = call_with_deadline(
@@ -396,6 +431,8 @@ def _run_fork_pipeline(
     )
 
     judge, limitations = judge_disclosure(cfg.scorer, scorer_metadata)
+    if demo_scenario is not None:
+        limitations += ("Offline demonstration using synthetic traces and exact-match scoring.",)
     methodology = MethodologyDisclosure(
         unit_of_analysis="paired_trace_delta",
         primary_metric="faithfulness",
@@ -456,7 +493,7 @@ def _run_fork_pipeline(
     )
 
     runtime = RunManifest(
-        experiment_id="whatifd-fork",
+        experiment_id="whatifd-fork" if demo_scenario is None else "whatifd-offline-demo",
         started_at=started_at.isoformat(),
         finished_at=started_at.isoformat(),
         duration_ms=0,
@@ -471,7 +508,7 @@ def _run_fork_pipeline(
         # serialization layer keeps the import surface clean.
         config_hash=_compute_config_hash(cfg),
         selection_seed=cfg.selection.seed,
-        source=source_metadata.adapter_id,
+        source=source_metadata.adapter_id if demo_scenario is None else "offline-demo",
         target=build.kind,
         trust_floor=floor,
         decision_policy=policy,

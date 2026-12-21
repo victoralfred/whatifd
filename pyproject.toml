@@ -74,6 +74,8 @@ dev = [
 # --dev` picks this up alongside the optional-dependencies dev
 # extra above; `pip install ".[dev]"` correctly skips it.
 [dependency-groups]
+build = ["hatchling"]
+security = ["pip-audit>=2.10", "bandit[toml]>=1.9"]
 workspace = [
   "whatifd-langfuse",
   "whatifd-inspect-ai",

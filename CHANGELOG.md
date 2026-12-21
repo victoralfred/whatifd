@@ -21,6 +21,9 @@ change is called out under `### Changed (BREAKING)`.
 
 ### Fixed
 
+- Publish Claude doctrine recommendations with their reasons and validate the checker result before reporting completion. Invalid or missing review artifacts surface as an operational error.
+- Check every workspace release version and test fresh wheel installs against the committed dependency snapshot. The offline `whatifd demo` command demonstrates all three verdicts from the core wheel.
+
 - Bound span and trace ingestion, add opt-in paced replay and scoring, and record execution metrics in report bundles. Failure-heavy runs stop before publishing a partial decision. Local cache entries are flushed and replaced atomically.
 - Validate report schemas and file sizes in `diff` and `report-migrate`. Add an opt-in experimental diff for bundles with matching snapshot, score, and decision provenance.
 

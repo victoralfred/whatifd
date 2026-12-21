@@ -1,7 +1,7 @@
 version: 2
 updates:
-  # Python dependencies declared in pyproject.toml.
-  - package-ecosystem: pip
+  # Resolve updates to pyproject.toml and the committed workspace lock together.
+  - package-ecosystem: uv
     directory: "/"
     schedule:
       interval: weekly

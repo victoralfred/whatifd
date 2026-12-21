@@ -357,7 +357,9 @@ class TestWitnessThreading:
             "output_md",
             "print_paths",
             "require_isolated_runner",
+            "demo_scenario",
         }
+        assert sig.parameters["demo_scenario"].default is None
         assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in extra)
         assert all(p.default is not inspect.Parameter.empty for p in extra)
         # Resolved annotations match the declared types.

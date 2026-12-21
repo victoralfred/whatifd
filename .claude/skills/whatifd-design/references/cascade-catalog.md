@@ -22,6 +22,12 @@ Format per entry:
 
 ## Open cascades (must resolve before schema freeze)
 
+### Audit W17/W18 — doctrine completion and release verification
+
+**Review status** Match checker exit, structured verdict, and pinned PR revision before publishing. The advisory status and comment carry Claude's recommendation and reasons. The required check treats missing review evidence as an operational failure and asks humans to evaluate a valid Don't Ship or Inconclusive result.
+
+**Release scope** The workspace membership drives version checks and builds. CI, release verification, and the protected-base reviewer install from the committed resolver snapshot. Fresh core and adapter wheel environments verify packaging. The offline CLI demo produces each verdict on labeled synthetic inputs.
+
 ### Audit W15/W16 — bounded evaluations and compatible report comparisons
 
 **Resource bounds** The provider adapters check span counts and payload budgets before grouping, and selection retains the bounded cohort samples. Opt-in Python runner concurrency preserves source-order outcomes and paces replay and score admissions independently. An exceeded resource limit produces an Inconclusive verdict before publishing partial evidence. The manifest carries per-stage counters. Cache publication is atomic on local storage.

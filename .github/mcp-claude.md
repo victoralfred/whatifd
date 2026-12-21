@@ -28,14 +28,22 @@ Optional:
 The exit-code semantics deliberately match `whatifd fork`'s own exit codes —
 the PR checker is a doctrine-aligned tool reviewing a doctrine-aligned project.
 
-## Suggested MCP behavior
+## GitHub review status
 
-- Run on `pull_request` events: `opened`, `synchronize`, `reopened`.
-- On exit `0`: post the verdict summary as a non-blocking PR comment.
-- On exit `1`: post the verdict as a PR comment AND fail the check, surfacing the
-  blocking-issues list.
-- On exit `2`: post the verdict as a PR comment with a "needs human review" note;
-  do NOT auto-block the merge — inconclusive ≠ failure.
+The workflow checks that the result artifact agrees with the checker exit.
+It publishes the verdict and reasons on the reviewed PR revision.
+
+| Checker result | Advisory `whatifd/doctrine` status | Required check |
+| --- | --- | --- |
+| 0 with Ship evidence | Success with Ship | Pass |
+| 1 with Don't Ship evidence | Failure with the reasons | Pass with a warning |
+| 2 with Inconclusive evidence | Success with the Inconclusive reason and a request for human review | Pass with a warning |
+| Missing, invalid, or inconsistent evidence | Error with an operational diagnostic | Fail |
+
+Require the `claude doctrine review` completion check if desired. Keep
+the `whatifd/doctrine` recommendation advisory. Human reviewers decide
+whether to act on a Claude finding. The `whatifd fork` experiment action
+has its own configurable verdict policy.
 
 ## Implementation notes
 

@@ -33,11 +33,11 @@ For any release (substitute the target version `vX.Y.Z` throughout):
 
 ### 1. Pre-flight (on a release-prep branch)
 
-- [ ] All five `pyproject.toml` versions match the target tag (root + four adapter packages); `tests/unit/whatifd/test_version_parity.py` pins this
+- [ ] Every release workspace version matches the target tag. Run `uv run --no-project python scripts/check_release.py --tag vX.Y.Z`. CI and the release build use the same workspace membership.
 - [ ] `Development Status` classifier is appropriate (`3 - Alpha` through v0.4.x; bump to `4 - Beta` at v0.5+)
 - [ ] `CHANGELOG.md` `[Unreleased]` block promoted to `[X.Y.Z] - YYYY-MM-DD`; a fresh `[Unreleased]` header added
 - [ ] CHANGELOG link footer updated (`[Unreleased]` → `[X.Y.Z]` plus a fresh `[Unreleased]` line)
-- [ ] `uv lock` is up-to-date (`uv lock` with no diff)
+- [ ] `uv lock --check` passes with the committed lockfile. Version bumps must include the updated lock.
 - [ ] Full test suite passes: `uv run pytest tests/ packages/ -q`
 - [ ] mypy + ruff clean: `uv run mypy src && uv run ruff check . && uv run ruff format --check .`
 - [ ] Schema is up-to-date: `uv run python scripts/generate_schema.py` produces no diff
@@ -62,7 +62,7 @@ After the workflow completes:
 - [ ] All five packages visible at `https://pypi.org/project/whatifd/<version>/` (and `/whatifd-langfuse/`, `/whatifd-inspect-ai/`, `/whatifd-phoenix/`, `/whatifd-datadog/`)
 - [ ] GitHub Release created at `https://github.com/victoralfred/whatifd/releases/tag/vX.Y.Z` with auto-generated notes
 - [ ] `pip install whatifd whatifd-langfuse whatifd-inspect-ai whatifd-phoenix whatifd-datadog` in a clean venv resolves cleanly
-- [ ] `whatifd --help` works after install
+- [ ] The offline demo reports Ship (0), Don’t Ship (1), and Inconclusive (2) from the published core wheel. The release workflow checks all three outcomes and installs the adapter wheels with their runtime extras before upload.
 - [ ] **Every shipped schema URL resolves with HTTP 200**: `https://whatif.codes/schema/report/v0.1.json` AND `https://whatif.codes/schema/report/v0.2.json` (and any future versions). The active producer's `schema_uri` field points to the newest; older versions remain reachable for consumers still validating archived reports. If any URL 404s post-tag-push, deploy the corresponding `src/whatifd/report/schema/vX.Y.schema.json` file to the static host backing `whatif.codes` BEFORE announcing the release. Load-bearing post-release step, not optional.
 
 ### 4. Announce

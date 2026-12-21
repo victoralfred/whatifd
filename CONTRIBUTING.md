@@ -22,7 +22,7 @@ If you've not yet read [DESIGN.md](./DESIGN.md), do that first - many *"why is i
 ```bash
 git clone https://github.com/victoralfred/whatifd
 cd whatifd
-uv sync --all-extras --dev
+uv sync --locked --all-packages --all-extras --group workspace --group build
 
 # verify the toolchain works
 uv run pytest -v
@@ -30,6 +30,13 @@ uv run ruff check .
 uv run ruff format --check .
 uv run mypy src
 ```
+
+CI, the protected-base reviewer, and release builds use the committed
+`uv.lock`. CI tests use all workspace extras. The reviewer installs only
+its runtime scope from that snapshot. To refresh after changing dependency
+constraints, run `uv lock` and commit the manifest and lock together.
+For a targeted update, use `uv lock --upgrade-package PACKAGE` and review
+the resolver diff. Registry installs use the wheel's declared constraints.
 
 ### Optional: pre-commit hooks
 

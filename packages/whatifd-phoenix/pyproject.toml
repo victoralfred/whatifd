@@ -31,6 +31,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+  "pandas>=2.2",  # Exercise the documented SDK DataFrame export in CI.
   "pytest>=9.0.3",
 ]
 # `live` extra pulls the canonical Phoenix client. v0.2 ships the

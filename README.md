@@ -21,6 +21,10 @@ When you change a prompt, model, or tool in an LLM system, you don't actually kn
 
 ## Install
 
+whatifd is alpha software. Validate your source data, scorer, and release
+policy before requiring an experiment verdict in CI. The offline demo
+illustrates verdict mechanics on synthetic data.
+
 ```bash
 # Core + the adapters you use (each is an optional package):
 uv pip install whatifd whatifd-langfuse whatifd-inspect-ai whatifd-phoenix whatifd-datadog
@@ -28,7 +32,7 @@ uv pip install whatifd whatifd-langfuse whatifd-inspect-ai whatifd-phoenix whati
 # From source (uv workspace) — includes every adapter:
 git clone https://github.com/victoralfred/whatifd
 cd whatifd
-uv sync --all-extras --dev --group workspace
+uv sync --locked --all-packages --all-extras --group workspace
 ```
 
 ## Quickstart (programmatic)
@@ -69,35 +73,23 @@ delta_fn = build_delta_fn(
 # Full worked example: docs/getting-started.md.
 ```
 
-## Quickstart (CLI — stub adapters, no credentials needed)
+## Offline quickstart
 
-```bash
-# Write a config:
-cat > whatifd.config.yaml <<EOF
-source:
-  adapter: stub
-target:
-  runner: python:examples.minimal_agent.replay:run
-selection:
-  failure_cohort: { limit: 5 }
-  baseline_cohort: { limit: 5 }
-change:
-  system_prompt: my new prompt
-scorer:
-  adapter: stub
-decision: {}
-reporting: {}
-timeouts: {}
-EOF
+Use a build from this checkout or a release that includes `whatifd demo`.
+From the checkout, prefix each command with `uv run --locked`. From an
+installed wheel, run the commands in an empty directory.
 
-# Run the fork:
-uv run whatifd fork --config whatifd.config.yaml
+| Command | Verdict | Exit |
+| --- | --- | --- |
+| `whatifd demo ship` | Ship | 0 |
+| `whatifd demo dont-ship` | Don't Ship | 1 |
+| `whatifd demo inconclusive` | Inconclusive | 2 |
 
-# Exit codes:
-#   0 = Ship verdict
-#   1 = Don't Ship verdict
-#   2 = Inconclusive verdict / setup failure / floor violation
-```
+Each case replays synthetic traces, scores with exact matching, and emits a
+verified Markdown and JSON bundle under `reports/`. Run the cases independently
+if your shell stops on nonzero exits. No provider credentials are needed.
+For a real experiment, use `whatifd fork --config whatifd.config.yaml` with
+a configured trace source, runner, and scorer.
 
 Real Langfuse traces require `LANGFUSE_HOST` (or `LANGFUSE_BASE_URL`) + `LANGFUSE_PUBLIC_KEY` + `LANGFUSE_SECRET_KEY` in the environment. Real Inspect AI scoring is reachable from YAML via `scorer.score_fn: python:<module>:<attr>`.
 

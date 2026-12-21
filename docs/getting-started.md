@@ -7,14 +7,28 @@ A worked, end-to-end example that runs the whatifd pipeline and produces a `Ship
 ## Install
 
 ```bash
-# Once published to PyPI:
+# From PyPI:
 uv pip install whatifd whatifd-langfuse whatifd-inspect-ai
 
 # From source (uv workspace):
 git clone https://github.com/victoralfred/whatifd
 cd whatifd
-uv sync --all-extras --dev --group workspace
+uv sync --locked --all-packages --all-extras --group workspace
 ```
+
+## Verify an offline install
+
+Use the [three offline CLI cases](../README.md#offline-quickstart) to see
+Ship, Don't Ship, and Inconclusive in a build that includes `whatifd demo`.
+The Inconclusive case supplies too few baseline pairs. The Don't Ship case
+regresses the recorded answers. All three use a built-in runner and synthetic
+inputs, and produce report bundles labeled as an offline demo.
+
+The project is alpha. Use `fork` with a representative source, a compatible
+runner, and a validated scorer for review evidence. A plain `source.adapter:
+stub` in a fork config emits an empty snapshot for a wiring smoke test.
+Experimental report comparisons and isolated OCI PR evaluation require
+their documented opt-in and trusted evaluation setup.
 
 ## The shape
 
@@ -57,7 +71,14 @@ Keep the evaluation harness, provider configuration, and publication workflow on
 
 Fork reports are written as owner-only files. Trace failures use run-local references, safe diagnostic labels, and per-run sensitive-access records. Keep full JSON and Markdown within the evaluation job.
 
-Restrict the `whatifd-review` and `whatifd-doctrine` GitHub environments to protected base branches. Store the provider secrets in `whatifd-review` and the Claude reviewer key as `ANTHROPIC_API_KEY` in `whatifd-doctrine`. If upgrading from a repository with an existing `ANTHROPIC_API_KEY`, move it to the protected environment and remove the repository-level copy to keep it out of candidate workflows. The protected-base doctrine workflow publishes `whatifd/doctrine` on the exact candidate SHA. Keep the existing required check during rollout. Configure trusted required workflows or equivalent repository rules for enforcement where contributors can change workflows.
+Restrict the `whatifd-review` and `whatifd-doctrine` GitHub environments to protected base branches. Store the provider secrets in `whatifd-review` and the Claude reviewer key as `ANTHROPIC_API_KEY` in `whatifd-doctrine`. If upgrading from a repository with an existing `ANTHROPIC_API_KEY`, move it to the protected environment and remove the repository-level copy to keep it out of candidate workflows. The protected-base doctrine workflow publishes `whatifd/doctrine` and the
+review rationale on the exact candidate SHA. Treat that status as advisory.
+The `claude doctrine review` check verifies that a usable verdict was
+published. Missing or invalid results fail that check, while a valid Don't
+Ship recommendation is visible in the advisory status and comment. Require
+human review and deterministic checks for merge decisions. Configure trusted
+required workflows or equivalent repository rules where contributors can
+change workflows.
 
 ## Execution deadlines
 

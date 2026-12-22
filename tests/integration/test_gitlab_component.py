@@ -1,21 +1,22 @@
-"""Structural pins for the GitLab CI/CD component (integrations P4).
-
-`integrations/gitlab/templates/whatifd-fork.yml` is the GitLab analog of the
-`whatifd-fork` GitHub action. We don't run a GitLab pipeline here; these tests
-pin the load-bearing structure — the component spec, the verdict gate, the
-marker-based MR-note dedup, the token model — and verify both embedded Python
-fragments compile (they live inside YAML block scalars + a heredoc, which is
-exactly where indentation bugs hide).
-"""
+"""Exercise the actual GitLab component scripts with local fork fixtures."""
 
 from __future__ import annotations
 
+import io
+import json
+import os
 import re
 import subprocess
+import sys
+import urllib.request
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
+from typer.testing import CliRunner
+
+from whatifd.cli import app
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _COMPONENT = _REPO_ROOT / "integrations" / "gitlab" / "templates" / "whatifd-fork.yml"
@@ -58,11 +59,11 @@ def test_job_gates_on_exit_code() -> None:
     assert "WHATIFD_FAIL_ON_DONT_SHIP" in script, "gate must respect the fail-on-dont-ship input."
 
 
-def test_job_uploads_reports_artifact() -> None:
+def test_job_uploads_only_verdict_artifact() -> None:
     job = _job()
     artifacts = job.get("artifacts", {})
     assert artifacts.get("when") == "always"
-    assert "reports/" in artifacts.get("paths", [])
+    assert artifacts["paths"] == [".whatifd-gitlab/$CI_JOB_ID/verdict.json"]
 
 
 def test_mr_note_uses_marker_dedup() -> None:
@@ -77,35 +78,153 @@ def test_mr_note_uses_marker_dedup() -> None:
     assert "CI_MERGE_REQUEST_IID" in script
 
 
-def test_mr_note_token_model() -> None:
-    script = _script_text()
-    # PAT precedence + job-token default, both header forms present.
-    assert "GITLAB_TOKEN" in script and "CI_JOB_TOKEN" in script
-    assert "PRIVATE-TOKEN" in script and "JOB-TOKEN" in script
+def _note_script() -> str:
+    match = re.search(r"<<'PYEOF'\n(.*?)\nPYEOF", _script_text(), re.S)
+    assert match
+    return match.group(1)
 
 
-def test_embedded_python_fragments_compile() -> None:
-    """Both Python fragments (the path-parse `python3 -c` and the MR-note
-    heredoc) must compile — they live inside YAML block scalars where a
-    dedent/indent bug would otherwise only surface at pipeline runtime."""
-    script = _script_text()
-
-    heredoc = re.search(r"<<'PYEOF'\n(.*?)\nPYEOF", script, re.S)
-    assert heredoc, "MR-note PYEOF heredoc not found"
-    compile(heredoc.group(1), "<mr-note>", "exec")
-
-    inline = re.search(r"python3 -c '\n(.*?)\n\s*'\)", script, re.S)
-    assert inline, "inline `python3 -c` path-parse not found"
-    compile(inline.group(1), "<path-parse>", "exec")
-
-
-def test_path_parse_extracts_report_md() -> None:
-    """The inline path-parse fragment must extract report_md from a real
-    --print-paths JSON line (functional, not just structural)."""
-    script = _script_text()
-    code = re.search(r"python3 -c '\n(.*?)\n\s*'\)", script, re.S).group(1)
-    sample = 'progress line\n{"report_json":"r.json","report_md":"reports/r.md","verdict":"ship"}'
+def _run_component(
+    tmp_path: Path,
+    stdout: str,
+    exit_code: int,
+    *,
+    advisory: bool = False,
+) -> tuple[subprocess.CompletedProcess[str], dict]:
+    (tmp_path / "fork.stdout").write_text(stdout, encoding="utf-8")
+    mock = """
+whatifd() {
+    if [ "$1" = fork ]; then
+        cat fork.stdout
+        return "$FIXTURE_EXIT"
+    fi
+    "$FIXTURE_PYTHON" -c 'from whatifd.cli import app; app()' "$@"
+}
+"""
     result = subprocess.run(
-        ["python3", "-c", code], input=sample, capture_output=True, text=True, check=True
+        ["sh", "-eu", "-c", mock + "\n".join(_job()["script"][1:])],
+        cwd=tmp_path,
+        env={
+            "PATH": os.environ["PATH"],
+            "CI_JOB_ID": "42",
+            "CI_MERGE_REQUEST_IID": "17",
+            "WHATIFD_CONFIG": "fixture.yaml",
+            "WHATIFD_COMMENT_ON_MR": "true",
+            "WHATIFD_FAIL_ON_DONT_SHIP": "false" if advisory else "true",
+            "FIXTURE_EXIT": str(exit_code),
+            "FIXTURE_PYTHON": sys.executable,
+        },
+        capture_output=True,
+        text=True,
     )
-    assert result.stdout.strip() == "reports/r.md"
+    path = tmp_path / ".whatifd-gitlab" / "42" / "verdict.json"
+    assert path.is_file(), (result.stdout, result.stderr)
+    return result, json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("scenario", "exit_code"),
+    [("ship", 0), ("dont-ship", 1), ("inconclusive", 2)],
+)
+def test_component_uses_actual_verified_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str, exit_code: int
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    demo = CliRunner().invoke(app, ["demo", scenario, "--print-paths"])
+    assert demo.exit_code == exit_code, (demo.output, demo.exception)
+    result, summary = _run_component(tmp_path, demo.stdout, exit_code)
+    assert result.returncode == exit_code, result.stderr
+    assert summary == {
+        "verdict": scenario.replace("-", "_"),
+        "exit_code": exit_code,
+        "bundle_verified": True,
+    }
+    assert "MR note skipped. Configure GITLAB_TOKEN" in result.stdout
+    assert "bundle_dir" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("output", "exit_code"),
+    [
+        ("", 0),
+        ("", 2),
+        ("fixture stdout with no result", 0),
+        ('{"verdict":"ship","report_md":"reports/missing.md"}', 0),
+        ("{}", 42),
+    ],
+)
+def test_component_cannot_pass_on_ship_without_bundle(
+    tmp_path: Path,
+    output: str,
+    exit_code: int,
+) -> None:
+    result, summary = _run_component(tmp_path, output, exit_code)
+    assert result.returncode == 2, result.stdout
+    assert summary == {"verdict": "inconclusive", "exit_code": 2, "bundle_verified": False}
+    assert "MR note skipped" not in result.stdout
+    assert "fixture stdout" not in result.stdout
+
+
+@pytest.mark.parametrize("defect", ["digest", "exit", "path", "manifest_verdict"])
+def test_component_rejects_inconsistent_bundle_and_honors_advisory_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, defect: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    demo = CliRunner().invoke(app, ["demo", "ship", "--print-paths"])
+    assert demo.exit_code == 0
+    payload = json.loads(demo.stdout)
+    exit_code = 0
+    if defect == "digest":
+        with Path(payload["report_md"]).open("a", encoding="utf-8") as stream:
+            stream.write("fixture changed after publication\n")
+    elif defect == "exit":
+        exit_code = 1
+    elif defect == "path":
+        payload["report_json"] = "reports/unrelated.json"
+    else:
+        payload["verdict"] = "dont_ship"
+        exit_code = 1
+    result, summary = _run_component(tmp_path, json.dumps(payload), exit_code, advisory=True)
+    assert result.returncode == 0, result.stderr
+    assert summary == {"verdict": "inconclusive", "exit_code": 2, "bundle_verified": False}
+    assert "matching its exit code" in result.stdout
+    assert "MR note skipped" not in result.stdout
+
+
+@pytest.mark.parametrize("existing_note", [False, True])
+def test_mr_note_sends_only_fixed_summary(
+    monkeypatch: pytest.MonkeyPatch,
+    existing_note: bool,
+) -> None:
+    requests = []
+
+    def respond(request, *, timeout):
+        requests.append(request)
+        assert timeout == 10
+        assert request.get_header("Private-token") == "test-token"
+        if request.get_method() == "GET" and existing_note:
+            return io.BytesIO(b'[{"body":"<!-- whatifd-fork -->","id":9}]')
+        return io.BytesIO(b"[]")
+
+    for key, value in {
+        "CI_API_V4_URL": "https://gitlab.invalid/api/v4",
+        "CI_PROJECT_ID": "10",
+        "CI_COMMIT_SHA": "a" * 40,
+        "CI_MERGE_REQUEST_IID": "17",
+        "WHATIFD_VERDICT": "dont_ship",
+        "GITLAB_TOKEN": "test-token",
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(urllib.request, "urlopen", respond)
+    exec(compile(_note_script(), "<mr-note>", "exec"), {})
+    get, write = requests
+    notes_url = "https://gitlab.invalid/api/v4/projects/10/merge_requests/17/notes"
+    assert get.full_url.startswith(notes_url + "?")
+    assert write.get_method() == ("PUT" if existing_note else "POST")
+    assert write.full_url == (notes_url + "/9" if existing_note else notes_url)
+    assert json.loads(write.data) == {
+        "body": (
+            "<!-- whatifd-fork -->\n## ❌ whatifd: Don't Ship\n\n"
+            f"Bundle verified for evaluated commit `{'a' * 40}`."
+        )
+    }

@@ -1,8 +1,8 @@
 # whatifd for GitLab CI/CD
 
 A GitLab **CI/CD Catalog component** that runs `whatifd fork` in a pipeline,
-gates on the verdict, uploads the report artifacts, and posts the verdict as a
-merge-request note — the GitLab analog of the `whatifd-fork` GitHub action.
+verifies the report bundle, gates on the accepted verdict, and can post
+a verdict note on the merge request.
 
 Canonical source: `integrations/gitlab/templates/whatifd-fork.yml` in the
 whatifd monorepo. **Publication** lives in a dedicated GitLab project (a
@@ -18,8 +18,12 @@ include:
       config: whatifd.config.yaml
       pip-install: "whatifd whatifd-langfuse"   # + the adapter you use
 
-# Provide adapter credentials + (optionally) GITLAB_TOKEN as masked CI vars.
+# Provide adapter credentials and any note token through protected, masked CI variables.
 ```
+
+Use a whatifd build that includes `whatifd verify-bundle` and returns
+`bundle_dir` from `fork --print-paths`. Pin that version and its adapters in
+`pip-install` before using the component as a required check.
 
 ### Inputs
 
@@ -30,29 +34,30 @@ include:
 | `config` | `whatifd.config.yaml` | whatifd config path. |
 | `pip-install` | `whatifd` | Space-separated install spec; add your adapter, e.g. `whatifd whatifd-datadog[live]`. |
 | `fail-on-dont-ship` | `true` | Fail the job on Don't-Ship/Inconclusive (exit 1/2). |
-| `comment-on-mr` | `true` | Post the verdict as an MR note (MR pipelines only). |
+| `comment-on-mr` | `true` | Post a verified verdict and evaluated revision when a trusted MR job has `GITLAB_TOKEN`. |
 
 ### Behavior
 
-- Runs `whatifd fork --config <config> --print-paths`; the exit code
-  (0=ship / 1=dont_ship / 2=inconclusive) is the gate.
-- Uploads `reports/` as a job artifact (`when: always`).
-- On MR pipelines, posts/updates a merge-request note, deduped by the
-  `<!-- whatifd-fork -->` HTML marker (the same scheme as the GitHub action),
-  found via the GitLab Notes API. One rolling note per MR — locale- and
-  author-independent.
+- The CLI exit, reported verdict, and bundle must agree. Missing or invalid
+  bundles yield Inconclusive and exit 2 with gating enabled. Verified
+  outcomes use exits 0 for Ship, 1 for Don't Ship, and 2 for Inconclusive.
+- The job uploads only `.whatifd-gitlab/$CI_JOB_ID/verdict.json`, with the
+  verdict, exit code, and bundle verification result. Full report bundles
+  stay in the evaluation job. Use a separate, access-controlled retention
+  step if your evaluation policy requires keeping them.
+- MR notes contain the verified verdict and evaluated revision. The component
+  uses the `<!-- whatifd-fork -->` marker to update its rolling note on reruns.
 
-### Tokens (MR note)
+### Tokens for MR notes
 
-Posting a note needs a token with notes scope:
-- **`CI_JOB_TOKEN`** (built-in) is used by default and works on many GitLab
-  setups.
-- **`GITLAB_TOKEN`** (a project/group access token with `api` scope) takes
-  precedence when set — required on instances where the job token can't post
-  notes. Set it as a masked CI/CD variable.
+Use a protected, masked `GITLAB_TOKEN` with Notes API write permission.
+GitLab's standard job token allows reading MR notes. Posting and updating
+notes requires a write-capable token. Without one, the job still verifies
+the bundle and reports the verdict. Run credentialed evaluations only in
+trusted pipelines with trusted configuration and runners.
+[GitLab job token permissions](https://docs.gitlab.com/ci/jobs/ci_job_token/#job-token-access)
 
-No `curl`/`jq` needed: the note poster uses Python stdlib (`urllib`), so the
-default slim image works.
+The component uses Python's standard library for JSON and note publication.
 
 ## Publishing (owner-only)
 
@@ -66,7 +71,8 @@ catalog resource:
    `whatifd-fork` (file `templates/whatifd-fork.yml`).
 3. In the project: **Settings → General → Visibility → CI/CD Catalog project**
    — enable "CI/CD Catalog resource".
-4. Create a release (tag `v1.0.0` + a release via the `release:` keyword or the
+4. Release the bundle-aware whatifd package before publishing the component.
+   Create a component release (tag `v1.0.0` + a release via the `release:` keyword or the
    UI). Publishing a release lists/updates the component in the Catalog at the
    version + the `@1` major alias.
 5. Consumers then `include: component: $CI_SERVER_FQDN/<group>/whatifd-gitlab/whatifd-fork@1`.
@@ -79,7 +85,6 @@ release (manual copy, or a mirror job analogous to the GitHub
 
 | Surface | State |
 |---|---|
-| Component template (run + gate + artifacts) | ✅ |
-| MR-note posting with marker dedup (Notes API, stdlib) | ✅ |
-| CI_JOB_TOKEN default + GITLAB_TOKEN fallback | ✅ |
+| Component template (verify, gate, and verdict artifact) | Implemented |
+| MR note with a configured `GITLAB_TOKEN` | Implemented |
 | Catalog project + publication | ❌ owner-only (steps above) |

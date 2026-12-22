@@ -287,11 +287,12 @@ class JudgeResult(BaseModel):
     on a shared [0, 1] scale), a finite value in [-1, 1]. `None` indicates
     a structural scoring failure. The pipeline records missing or invalid
     scores as failures rather than substituting a neutral value.
+    `trace_id` must match the input `ScoreCase.trace_id`.
     """
 
     model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
 
-    trace_id: str = Field(..., description="Trace this score applies to.")
+    trace_id: str = Field(..., description="Trace ID from the scored case.")
     score: float | None = Field(
         ...,
         description=(

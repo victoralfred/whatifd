@@ -1,11 +1,8 @@
 # whatifd-fork — GitLab CI/CD Catalog component (integrations-plan P4).
 #
-# The GitLab analog of the GitHub `whatifd-fork` action. Runs
-# `whatifd fork --print-paths`, gates the pipeline on the verdict exit code
-# (0=ship / 1=dont_ship / 2=inconclusive), uploads the report artifacts, and
-# posts the rendered verdict as a merge-request note — deduped by the same
-# `<!-- whatifd-fork -->` HTML marker used by the GitHub action (#94), found
-# via the GitLab Notes API.
+# Verify the fork bundle before using its verdict for the pipeline gate.
+# Upload only the verdict summary and post a fixed, deduplicated MR note
+# when the trusted job has a configured GITLAB_TOKEN.
 #
 # Catalog publication lives in a dedicated GitLab project (a catalog
 # resource); see integrations/gitlab/README.md for the publish runbook. This
@@ -43,9 +40,8 @@ spec:
     comment-on-mr:
       default: "true"
       description: >-
-        Post the rendered verdict as a merge-request note (only on MR
-        pipelines). Deduped via an HTML marker. Needs a token with notes
-        scope — CI_JOB_TOKEN where allowed, else set GITLAB_TOKEN.
+        Post a fixed, verified verdict note on MR pipelines when a trusted
+        job has GITLAB_TOKEN with Notes API write permission.
 ---
 "whatifd-fork":
   stage: $[[ inputs.stage ]]
@@ -58,50 +54,69 @@ spec:
   artifacts:
     when: always
     paths:
-      - reports/
+      - .whatifd-gitlab/$CI_JOB_ID/verdict.json
   script:
     - pip install $WHATIFD_PIP_INSTALL
     - |
-      # Run the experiment. --print-paths emits {report_json, report_md,
-      # verdict} JSON on stdout; the exit code is authoritative.
-      set +e
-      fork_stdout="$(whatifd fork --config "$WHATIFD_CONFIG" --print-paths)"
-      exit_code=$?
-      printf '%s\n' "$fork_stdout"
-
+      # The CLI emits one JSON object. Accept it only when its verdict and
+      # files agree with the process exit and the verified bundle.
+      exit_code=0
+      fork_stdout="$(whatifd fork --config "$WHATIFD_CONFIG" --print-paths 2>/dev/null)" || exit_code=$?
+      expected=""
       case "$exit_code" in
-        0) verdict="ship" ;;
-        1) verdict="dont_ship" ;;
-        *) verdict="inconclusive" ;;
+        0) expected=ship ;;
+        1) expected=dont_ship ;;
+        2) expected=inconclusive ;;
       esac
 
-      # Parse the report paths from the last JSON line (stdlib only — the
-      # slim image has no jq). Empty on setup failure (no JSON emitted).
-      report_md="$(printf '%s\n' "$fork_stdout" | python3 -c '
-      import sys, json
-      out = ""
-      for line in reversed(sys.stdin.read().splitlines()):
-          line = line.strip()
-          if not line.startswith("{"):
-              continue
-          try:
-              out = json.loads(line).get("report_md", "") or ""
-          except json.JSONDecodeError:
-              continue
-          break
-      print(out)
-      ')"
+      bundle_verified=false
+      verdict=inconclusive
+      if [ "$exit_code" = "2" ] && [ -z "$fork_stdout" ]; then
+        echo "whatifd: setup ended without a report bundle."
+      elif [ -n "$expected" ] &&
+        bundle_dir="$(printf '%s' "$fork_stdout" | python3 -c '
+      import json
+      import re
+      import sys
 
+      try:
+          payload = json.load(sys.stdin)
+      except (ValueError, RecursionError):
+          sys.exit(1)
+      if not isinstance(payload, dict) or payload.get("verdict") != sys.argv[1]:
+          sys.exit(1)
+      directory = payload.get("bundle_dir")
+      if not isinstance(directory, str) or not re.fullmatch(r"reports/whatifd-fork-[a-f0-9]{32}", directory):
+          sys.exit(1)
+      if (
+          payload.get("report_json") != f"{directory}/report.json"
+          or payload.get("report_md") != f"{directory}/report.md"
+      ):
+          sys.exit(1)
+      print(directory)
+      ' "$expected")" &&
+        whatifd verify-bundle --expected-verdict "$expected" -- "$bundle_dir" >/dev/null 2>&1; then
+        verdict="$expected"
+        bundle_verified=true
+      else
+        echo "whatifd: fork did not produce a valid bundle matching its exit code."
+        exit_code=2
+      fi
+
+      summary_dir=".whatifd-gitlab/$CI_JOB_ID"
+      mkdir -p "$summary_dir"
+      printf '{"verdict":"%s","exit_code":%s,"bundle_verified":%s}\n' \
+        "$verdict" "$exit_code" "$bundle_verified" > "$summary_dir/verdict.json"
+      echo "whatifd: verdict=$verdict (exit $exit_code, bundle verified: $bundle_verified)."
       export WHATIFD_VERDICT="$verdict"
-      export WHATIFD_REPORT_MD="$report_md"
     - |
-      # Post / update the MR note (marker-deduped) on MR pipelines only.
-      if [ "$WHATIFD_COMMENT_ON_MR" = "true" ] && [ -n "${CI_MERGE_REQUEST_IID:-}" ] && [ -n "$WHATIFD_REPORT_MD" ]; then
-        python3 - <<'PYEOF'
+      if [ "$WHATIFD_COMMENT_ON_MR" = "true" ] && [ -n "${CI_MERGE_REQUEST_IID:-}" ] && [ "$bundle_verified" = "true" ]; then
+        if [ -z "${GITLAB_TOKEN:-}" ]; then
+          echo "whatifd: MR note skipped. Configure GITLAB_TOKEN in the trusted evaluation job."
+        else
+          python3 - <<'PYEOF'
       import json
       import os
-      import sys
-      import urllib.error
       import urllib.request
 
       MARKER = "<!-- whatifd-fork -->"
@@ -114,33 +129,18 @@ spec:
       api = os.environ["CI_API_V4_URL"]
       project = os.environ["CI_PROJECT_ID"]
       mr_iid = os.environ["CI_MERGE_REQUEST_IID"]
-      verdict = os.environ.get("WHATIFD_VERDICT", "inconclusive")
-      report_md = os.environ.get("WHATIFD_REPORT_MD", "")
-
-      # Token model: PAT (GITLAB_TOKEN) takes precedence where provided; else
-      # the job token. Notes-posting with CI_JOB_TOKEN works on many GitLab
-      # setups; instances where it doesn't must provide GITLAB_TOKEN.
-      pat = os.environ.get("GITLAB_TOKEN")
-      job_token = os.environ.get("CI_JOB_TOKEN")
-
-      with open(report_md, encoding="utf-8") as fh:
-          rendered = fh.read()
-      header = HEADERS_BY_VERDICT.get(verdict, HEADERS_BY_VERDICT["inconclusive"])
-      body = f"{MARKER}\n{header}\n\n{rendered}"
-
+      verdict = os.environ["WHATIFD_VERDICT"]
+      revision = os.environ["CI_COMMIT_SHA"]
+      headers = {"PRIVATE-TOKEN": os.environ["GITLAB_TOKEN"]}
+      body = f"{MARKER}\n{HEADERS_BY_VERDICT[verdict]}\n\nBundle verified for evaluated commit `{revision}`."
       notes_url = f"{api}/projects/{project}/merge_requests/{mr_iid}/notes"
-
-      def _auth_headers(use_pat):
-          if use_pat:
-              return {"PRIVATE-TOKEN": pat}
-          return {"JOB-TOKEN": job_token}
 
       def _request(method, url, headers, payload=None):
           data = json.dumps(payload).encode() if payload is not None else None
           req = urllib.request.Request(url, data=data, method=method, headers=dict(headers))
           if data is not None:
               req.add_header("Content-Type", "application/json")
-          with urllib.request.urlopen(req) as resp:
+          with urllib.request.urlopen(req, timeout=10) as resp:
               return json.loads(resp.read() or "null")
 
       def _find_existing(headers):
@@ -160,33 +160,19 @@ spec:
               page += 1
           return found
 
-      def _post_or_update(use_pat):
-          headers = _auth_headers(use_pat)
-          existing = _find_existing(headers)
-          if existing is not None:
-              _request("PUT", f"{notes_url}/{existing}", headers, {"body": body})
-              print(f"whatifd: updated MR note {existing}")
-          else:
-              _request("POST", notes_url, headers, {"body": body})
-              print("whatifd: created MR note")
-
-      # Prefer PAT when set; else job token, falling back to PAT on an auth
-      # error if one is available.
-      try:
-          _post_or_update(use_pat=bool(pat))
-      except urllib.error.HTTPError as exc:
-          if exc.code in (401, 403) and pat and not job_token:
-              raise
-          if exc.code in (401, 403) and pat:
-              _post_or_update(use_pat=True)
-          else:
-              print(f"whatifd: MR note failed (HTTP {exc.code}): {exc.reason}", file=sys.stderr)
-              raise
+      existing = _find_existing(headers)
+      if existing is not None:
+          _request("PUT", f"{notes_url}/{existing}", headers, {"body": body})
+          print("whatifd: updated MR verdict note.")
+      else:
+          _request("POST", notes_url, headers, {"body": body})
+          print("whatifd: created MR verdict note.")
       PYEOF
+        fi
       fi
     - |
-      # Gate the pipeline on the verdict (cardinal: the exit code IS the gate).
-      if [ "$WHATIFD_FAIL_ON_DONT_SHIP" = "true" ] && [ "$exit_code" != "0" ]; then
-        echo "whatifd: verdict=$WHATIFD_VERDICT (exit $exit_code) — failing the job."
+      # Non-Ship includes operational failures. Advisory mode still reports
+      # the outcome and leaves the job successful.
+      if [ "$WHATIFD_FAIL_ON_DONT_SHIP" = "true" ]; then
         exit "$exit_code"
       fi

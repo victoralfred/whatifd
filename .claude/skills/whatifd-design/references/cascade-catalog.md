@@ -22,6 +22,10 @@ Format per entry:
 
 ## Open cascades (must resolve before schema freeze)
 
+### Simulation W23 — Inspect AI score types
+
+Converting Boolean labels to floats erased the difference between a pass/fail result and a measured delta. Apply the core paired-delta predicate to the raw value. A rejected score retains the replay in the denominator and supplies no judge provenance.
+
 ### Simulation W21 — Datadog root integrity
 
 The first workflow or agent in an export can be a child. Resolve a unique parentless span and validate per-trace span IDs and connectivity before projecting replay inputs. Unattributable spans and ambiguous trees stop the snapshot before replay. A valid tree with missing root text retains its cohort, tags and session for selection and missing-outcome accounting. This supersedes the earlier span-kind fallback.

@@ -12,7 +12,7 @@ Pulls `whatifd` and `inspect-ai>=0.3.216,<0.4` (industry-standard library pinnin
 
 ## Usage
 
-When using this adapter with `whatifd fork`, return a `Score` whose `value` is the candidate-minus-original delta on a common `[0, 1]` rubric. The decision pipeline rejects values outside `[-1, 1]`, including NaN and infinity. Use both outputs to compute the delta.
+When using this adapter with `whatifd fork`, return a `Score` whose `value` is the candidate-minus-original delta on a common `[0, 1]` rubric. Return a finite `int` or `float` in `[-1, 1]`. Booleans and numeric strings count as invalid scores. Use both outputs to compute the delta.
 
 ```python
 from inspect_ai.scorer import Score, Target

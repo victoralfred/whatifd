@@ -319,11 +319,11 @@ def test_fork_reports_langfuse_sdk_setup_failure(
     assert provider_detail not in (tmp_path / "verdict.md").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("invalid", ["NaN", "Infinity", "-Infinity", "1.01"])
+@pytest.mark.parametrize("invalid", [True, False, float("nan"), float("inf"), float("-inf"), 1.01])
 def test_fork_rejects_invalid_paired_scores(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, invalid: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, invalid: float | bool
 ) -> None:
-    _patch_source(monkeypatch, baseline=5)
+    _patch_source(monkeypatch, baseline=100)
 
     def score(_case):
         return types.SimpleNamespace(value=invalid, explanation="fixture")
@@ -332,7 +332,7 @@ def test_fork_rejects_invalid_paired_scores(
     cfg_path = _write_config(tmp_path)
     cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     cfg["experiment_shape"] = "regression_check"
-    del cfg["selection"]["failure_cohort"]
+    cfg["selection"] = {"baseline_cohort": {"limit": 100}}
     cfg["scorer"] = {
         "adapter": "inspect_ai",
         "score_fn": f"python:{_RUNNER_FIXTURE_MODULE}:score",
@@ -346,14 +346,15 @@ def test_fork_rejects_invalid_paired_scores(
     exit_code, report = _fork_json(tmp_path, cfg_path)
     assert exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
     assert report["verdict_state"] == "inconclusive"
+    assert report["methodology"]["judge"]["judge_model"] == "unavailable"
     (cohort,) = report["cohort_results"]
-    assert cohort["selected"] == 5
-    assert cohort["replayed"] == 5
+    assert cohort["selected"] == 100
+    assert cohort["replayed"] == 100
     assert cohort["scored"] == 0
     assert cohort["unchanged_count"] == 0
     assert cohort["median_delta"] is None
     assert cohort["ci_computable"] is False
-    assert len(report["failures"]) == 5
+    assert len(report["failures"]) == 100
     assert {failure["code"] for failure in report["failures"]} == {"scorer_invalid_output"}
     assert {failure["details"]["provider"] for failure in report["failures"]} == {"inspect_ai"}
 

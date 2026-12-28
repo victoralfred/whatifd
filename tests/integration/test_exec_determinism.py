@@ -91,7 +91,7 @@ def _run_exec_and_extract_subset(tmp_path) -> dict[str, Any]:
     assert isinstance(runner, ExecRunner)  # `exec:` resolves to an ExecRunner
     delta_fn = build_delta_fn(
         loaded_runner=loaded,
-        scorer=StubScorer(),
+        scorer=StubScorer(score_fn=lambda _: 0.5),
         change=ChangeConfig(system_prompt="new prompt", model=None),
         replay_timeout_seconds=10.0,
     )

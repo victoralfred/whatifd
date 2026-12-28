@@ -559,21 +559,25 @@ def _evaluate_trace(
             details.update(safe_details)
             details["replay_code"] = code
         else:
-            details.update(
-                provider=scorer_id if scorer_id in {"stub", "inspect_ai"} else "custom",
-                reason="evaluation_failed",
+            provider = {"stub": "stub", "stub-scorer": "stub", "inspect_ai": "inspect_ai"}.get(
+                scorer_id, "custom"
             )
+            details.update(provider=provider, reason="evaluation_failed")
             if isinstance(exc, _ScorerUnavailableError):
                 state = "score_failed"
                 details["exc_type"] = _safe_exception_type(exc.exc_type)
             elif isinstance(exc, _ScorerStructuralError):
                 state = "score_failed"
                 code = "scorer_invalid_output"
-                message = (
-                    "The scorer returned a result for a different trace."
-                    if exc.reason == "score_trace_mismatch"
-                    else "The scorer returned a missing or invalid paired score."
-                )
+                if exc.reason == "score_trace_mismatch":
+                    message = "The scorer returned a result for a different trace."
+                elif provider == "stub":
+                    message = (
+                        "The stub scorer supplied no valid score. Configure "
+                        "scorer.adapter=inspect_ai with a paired score function."
+                    )
+                else:
+                    message = "The scorer returned a missing or invalid paired score."
                 details["reason"] = exc.reason
                 if exc.rationale_classification == "judge_rationale":
                     details["rationale_classification"] = "judge_rationale"

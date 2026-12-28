@@ -111,35 +111,11 @@ def build_trace_source(cfg: SourceConfig) -> TraceSource:
 def build_scorer(cfg: ScorerConfig) -> Scorer:
     """Construct a `Scorer` from `cfg.scorer`.
 
-    Supported adapters in v0.1:
-    - `"stub"` — synthetic scorer whose default `score_fn` returns
-      the constant `0.5` for every case (NOT zero, NOT "no
-      judgment"). Useful for end-to-end CLI wiring tests;
-      production runs MUST use a real scorer or every trace will
-      appear to improve uniformly. Pinned by
-      `test_build_scorer_stub_default_score_fn_returns_constant_0_5`.
-    - `"inspect_ai"` — real Inspect AI adapter. Requires the
-      caller to wire a `score_fn`; v0.1 does NOT load `score_fn`
-      from config (it's user code, not config data). The CLI
-      surfaces this with an actionable error pointing at the
-      programmatic `run_pipeline` path; full config-loaded
-      score_fn is a v0.2 surface (cascade-catalog "Scorer
-      score_fn config-loadable").
+    The config-only stub exercises replay but supplies no paired deltas.
+    Use Inspect AI with a configured score function for release decisions.
     """
     name = cfg.adapter
     if name == "stub":
-        # `StubScorer.score_fn` defaults to `_default_score_fn`,
-        # which returns the constant `0.5` for every case (see
-        # `whatifd.adapters.stub`). That's the right CLI smoke
-        # default — non-None (so cardinal #1 None-failure paths
-        # don't fire) and constant (so deltas are deterministic).
-        # The pipeline interprets a constant 0.5 as "above
-        # epsilon improvement on every trace," producing a Ship
-        # verdict against an empty stub source's degenerate
-        # zero-cohort case after floor-failure intercepts. **Do
-        # NOT use `scorer.adapter='stub'` for a real run** — every
-        # trace will appear to improve identically and the
-        # verdict will be misleading.
         return StubScorer()
     if name == "inspect_ai":
         # v0.2: config-loaded score_fn closes the v0.1 setup-failure

@@ -214,6 +214,9 @@ def test_fork_applies_each_cohort_limit_before_replay(
 def test_fork_applies_tag_filter_before_limit_and_floor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(
+        whatifd.adapters, "build_scorer", lambda _cfg: StubScorer(score_fn=lambda _: 0.5)
+    )
     traces = [
         StubTraceSpec(f"baseline-{i}", f"fixture {i}", "original", cohort="baseline").to_raw_trace()
         for i in range(8)
@@ -810,6 +813,9 @@ def test_whatif_fork_e2e_bad_runner_target_setup_failure(
 def test_experimental_diff_checks_bundle_compatibility(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, incompatibility: str
 ) -> None:
+    monkeypatch.setattr(
+        whatifd.adapters, "build_scorer", lambda _cfg: StubScorer(score_fn=lambda _: 0.5)
+    )
     monkeypatch.chdir(tmp_path)
     key = "a7" * 32
     monkeypatch.setenv("WHATIFD_COMPARISON_KEY", key)

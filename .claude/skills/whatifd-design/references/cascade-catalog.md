@@ -22,10 +22,6 @@ Format per entry:
 
 ## Open cascades (must resolve before schema freeze)
 
-### Simulation W23 — Inspect AI score types
-
-Converting Boolean labels to floats erased the difference between a pass/fail result and a measured delta. Apply the core paired-delta predicate to the raw value. A rejected score retains the replay in the denominator and supplies no judge provenance.
-
 ### Simulation W21 — Datadog root integrity
 
 The first workflow or agent in an export can be a child. Resolve a unique parentless span and validate per-trace span IDs and connectivity before projecting replay inputs. Unattributable spans and ambiguous trees stop the snapshot before replay. A valid tree with missing root text retains its cohort, tags and session for selection and missing-outcome accounting. This supersedes the earlier span-kind fallback.
@@ -1366,6 +1362,14 @@ The doctrine-bot review on PR #104 (post-merge) flagged this as a tracking gap: 
 ## Resolved cascades
 
 > **Ordering convention:** entries are reverse-chronological — newest at the top, oldest at the bottom. New resolved cascades are PREPENDED to this section, not appended. Reasoning: a contributor scanning for "what shipped recently" or "what's the latest doctrine on X" gets the answer in the first few entries instead of paging to the end. The original v0.1 entries (PRs #26, #31, etc.) sit at the bottom because they were resolved earliest; the most recent v0.2 phases sit at the top.
+
+### Simulation W24 — synthetic scoring (resolved)
+
+A default +0.5 made every replay look better. Even zero would count as evidence for a regression check. The default `StubScorer` now supplies no score, so only explicit fixtures can produce demo deltas. `test_populated_source_with_stub_scorer_cannot_pass` drives the GitHub Action fork step with a populated Phoenix source and checks the verified Inconclusive report.
+
+### Simulation W23 — Inspect AI score types (resolved)
+
+Converting Boolean labels to floats erased the difference between a pass/fail result and a measured delta. Apply the core paired-delta predicate to the raw value. A rejected score retains the replay in the denominator and supplies no judge provenance. The adapter projection tests and `test_fork_rejects_invalid_paired_scores` exercise the contract.
 
 ### Phoenix `tool_spans` projection (partial; content-stripped) — F-2.2 fix (resolved 2026-05-16)
 

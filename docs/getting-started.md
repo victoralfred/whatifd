@@ -433,9 +433,9 @@ The five-section structure (header → cohort table → findings → cache + met
 Two CLI-friendly placeholders ship with whatifd core for credentialless smokes:
 
 - **`source.adapter: "stub"`** — `whatifd.adapters.factory.build_trace_source` returns `StubTraceSource(specs=[])`. **Empty by design** — the factory's job is dispatch, not fixture provisioning. Tests/users that need traces construct `StubTraceSource(specs=[...])` directly. A `whatifd fork` smoke run with the empty stub source produces a Floor-failure Inconclusive verdict (cardinal #2: no data → not Ship), not a crash.
-- **`scorer.adapter: "stub"`** — `StubScorer()` with the default `score_fn` that returns the constant **`0.5` for every case**, not "no judgment" and not zero. Each trace gets a deterministic 0.5 delta. This is intentional: the stub is for wiring-validation, not behavioral evaluation. **A real run that accidentally uses `scorer.adapter: "stub"` will appear to improve uniformly across every trace** — a misleading Ship verdict pattern. If you see uniform 0.5 deltas in a real run, check your scorer config.
+- **`scorer.adapter: "stub"`** lets you exercise replay without a judge. Every completed replay remains in the denominator and records `scorer_invalid_output`. With no valid scores, `whatifd fork` returns Inconclusive (exit 2), even with a populated source. A CI gate requiring Ship stays closed.
 
-The stub is the right default for an end-to-end CLI smoke that proves the wiring works. It is the wrong default for an experiment whose verdict you want to act on.
+For release decisions, configure `scorer.adapter: inspect_ai` and return a numeric candidate-minus-original delta for each pair. To explore example verdicts offline, run `whatifd demo ship`. Programmatic tests can provide explicit fixture values with `StubScorer(score_fn=...)`.
 
 ## Known limitations (v0.3.0)
 

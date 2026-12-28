@@ -303,9 +303,10 @@ wheels = [
 
 [[package]]
 name = "arize-phoenix-client"
-version = "1.31.0"
+version = "5.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "certifi" },
     { name = "httpx" },
     { name = "openinference-instrumentation" },
     { name = "openinference-semantic-conventions" },
@@ -314,9 +315,9 @@ dependencies = [
     { name = "tqdm" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ad/fb/939f6036030f57f0fdc8218b9c73ca1356cd79e1542fbc07a234fc1984f3/arize_phoenix_client-1.31.0.tar.gz", hash = "sha256:15546c5552ab1e297de7dc7cd89728b24b7a00a1df6d6fbb37363230b467bd1e", size = 145170, upload-time = "2026-03-06T00:44:46.431Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/88/4d/4e627ef19ba2fa24dc98b4f6533d4a43553de03077daea8073262517fbbd/arize_phoenix_client-5.1.1.tar.gz", hash = "sha256:b222c0bdd1f42999d242eca360c461163a2a657a5edbf7f2d94f0504d308a160", size = 363700, upload-time = "2026-12-18T21:50:19.59Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0a/0b/f617a6c0cc78eaf6fb074f3e00399032d03ddc8ad1a444d973c7a9c32c16/arize_phoenix_client-1.31.0-py3-none-any.whl", hash = "sha256:930f0a0878135ed58fd29122a5569b08b2b762fa9787f5cb4f375e2a3406f278", size = 150735, upload-time = "2026-03-06T00:44:45.356Z" },
+    { url = "https://files.pythonhosted.org/packages/2c/9e/dab0bcef13e84babc291e8de07290d32306b16e1d4b2ba6f19c9010825ba/arize_phoenix_client-5.1.1-py3-none-any.whl", hash = "sha256:a66f149d03920daefe04e90bbb0e0dcfaec5551be469a05b0e990f87907e57b1", size = 303923, upload-time = "2026-12-18T21:50:17.778Z" },
 ]
 
 [[package]]
@@ -4349,7 +4350,7 @@ live = [
 
 [package.metadata]
 requires-dist = [
-    { name = "arize-phoenix-client", marker = "extra == 'live'", specifier = ">=1.0,<2.0" },
+    { name = "arize-phoenix-client", marker = "extra == 'live'", specifier = ">=1.0,<6.0" },
     { name = "pandas", marker = "extra == 'dev'", specifier = ">=2.2" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0.3" },
     { name = "whatifd", editable = "." },

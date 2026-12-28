@@ -71,6 +71,20 @@ rate limits, and interrupted exports raise a typed source error before the
 adapter emits any traces. Retry a rate-limited export after the provider's
 rate-limit window.
 
+## Trace integrity
+
+Provide nonblank string `trace_id` and `span_id` values. Span IDs must be
+unique within each trace. Exactly one span must have an absent, null or
+empty `parent_id`. Every other span must link back to it. An agent or
+workflow with a parent is a child, even if it arrives first. Incomplete
+or ambiguous trees stop selection before any replay. Export the entire
+trace, including its root and intermediate spans.
+
+Root input and output each need nonblank text, either directly or in
+`value` or `messages[].content`. A trace missing either stays eligible
+under its original tags and session. If selected, it contributes a
+`trace_invalid` failure with reason `root_content_missing` instead of a score.
+
 ## Emitting verdict metrics (the sink)
 
 After `whatifd fork` writes its report, push verdict + cohort metrics to

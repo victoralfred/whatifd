@@ -54,6 +54,7 @@ _ATTR_SPAN_ID = "context.span_id"
 _ATTR_PARENT_ID = "parent_id"
 _ATTR_SPAN_KIND = "openinference.span.kind"
 _ATTR_TOOL_NAME = "tool.name"
+_FAILURE_FLAGS = ("tag.failed", "attributes.tag.failed")
 _NORMALIZED_ATTRIBUTES = PII_ATTRIBUTE_KEYS | {
     _ATTR_INPUT,
     _ATTR_OUTPUT,
@@ -84,10 +85,20 @@ def _unusable_span_classification_fields(span: Mapping[str, object]) -> dict[str
     fields: dict[str, object] = {
         key: value for key in _UNUSABLE_SPAN_IDENTITY if isinstance(value := span.get(key), str)
     }
-    for key in ("tag.failed", "attributes.tag.failed"):
+    for key in _FAILURE_FLAGS:
         if isinstance(flag := span.get(key), bool):
             fields[key] = flag
     return wrap_pii_attributes(fields)
+
+
+def _failure_flag(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("true", "false"):
+            return text == "true"
+    raise TraceSourceError(TraceSourceError.Reason.PHOENIX_FAILURE_FLAG)
 
 
 def _normalize_span(record: Mapping[str, object]) -> tuple[dict[str, object], bool]:
@@ -99,6 +110,12 @@ def _normalize_span(record: Mapping[str, object]) -> tuple[dict[str, object], bo
         nonlocal conflict
         if _missing(value):
             return
+        # Parse before alias comparison (0 == False in Python) and before
+        # reducing malformed rows to their safe classification fields.
+        if key in _FAILURE_FLAGS:
+            value = _failure_flag(value)
+            if any(alias in span and span[alias] != value for alias in _FAILURE_FLAGS):
+                raise TraceSourceError(TraceSourceError.Reason.PHOENIX_FAILURE_FLAG)
         if key == _ATTR_SPAN_KIND and isinstance(value, str):
             value = value.upper()
         if key in span and span[key] != value:

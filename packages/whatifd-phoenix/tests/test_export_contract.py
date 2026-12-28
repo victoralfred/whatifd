@@ -211,3 +211,55 @@ def test_export_aborts_before_projection_on_resource_limit(reason: str) -> None:
         next(source.iter_traces())
     assert error.value.reason.name == reason
     assert len(requested) == (2 if reason == "SPAN_LIMIT" else 1)
+
+
+@pytest.mark.parametrize(
+    "value, expected", [(True, True), (" TRUE ", True), (False, False), ("false", False)]
+)
+def test_failure_flag_aliases_agree_before_comparing_values(value, expected):
+    row = {**_nested(_FRAME_ROOT), "tag.failed": expected, "attributes.tag.failed": value}
+    row["attributes"]["tag.failed"] = value
+
+    def classify(spans):
+        [root] = spans
+        assert root["attributes.tag.failed"] is root["tag.failed"] is expected
+        return _classify(spans)
+
+    [trace] = PhoenixTraceSource(lambda: [row], classify).iter_traces()
+    assert trace.skip_reason is None
+    assert trace.cohort == ("failure" if expected else "baseline")
+
+
+@pytest.mark.parametrize("value", [None, float("nan")])
+def test_failure_flag_dataframe_placeholders_are_absent(value):
+    row = {**_FRAME_ROOT, "attributes.tag.failed": value}
+    [trace] = PhoenixTraceSource(lambda: [row], _classify).iter_traces()
+    assert trace.cohort == "baseline"
+    assert "attributes.tag.failed" not in trace.metadata
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"tag.failed": False},
+        {"attributes.tag.failed": "false"},
+        {"tag.failed": "unknown"},
+        {"attributes.tag.failed": 1},
+    ],
+)
+def test_failure_flag_conflict_cannot_be_filtered_out(other):
+    from whatifd.adapters.protocols import TraceSourceError
+
+    row = _nested(_FRAME_TOOL)
+    row.update(other)
+    source = PhoenixTraceSource(lambda: [row, _FRAME_ROOT], _classify)
+    with pytest.raises(TraceSourceError) as error:
+        next(source.iter_traces())
+    assert error.value.reason == TraceSourceError.Reason.PHOENIX_FAILURE_FLAG
+
+
+def test_unusable_span_keeps_normalized_failure_flag():
+    row = {**_FRAME_ROOT, "attributes.tag.failed": "true", "attributes.output.value": object()}
+    [trace] = PhoenixTraceSource(lambda: [row], _classify).iter_traces()
+    assert trace.cohort == "failure"
+    assert trace.skip_reason == TraceSkipReason.SPAN_CONTENT_INVALID

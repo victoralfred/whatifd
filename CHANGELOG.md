@@ -21,6 +21,7 @@ change is called out under `### Changed (BREAKING)`.
 
 ### Fixed
 
+- Resolve Datadog replay inputs from the unique structural root regardless of span order. Invalid trace identities or disconnected trees stop selection. Missing root content counts as unusable evidence.
 - Count a judge result only when its trace ID matches the scored case and its paired delta is valid. Mismatches become score failures and do not affect judge provenance.
 - Verify report bundles before accepting GitLab CI verdicts. The component publishes only a verdict summary and can post a verified verdict note with a configured GitLab token.
 

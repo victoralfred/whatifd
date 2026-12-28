@@ -8,9 +8,12 @@ infrastructure lands — see the R-1 residual in the integrations plan.
 
 from __future__ import annotations
 
+from itertools import permutations
+
 import pytest
 from conformance import TraceSourceConformance  # type: ignore[import-not-found]
 from whatifd.adapters import TraceSource
+from whatifd.adapters.protocols import TraceSkipReason, TraceSourceError
 
 from whatifd_datadog import DatadogTraceSource
 
@@ -91,7 +94,7 @@ class TestSpanGrouping:
         assert {t.trace_id for t in traces} == {"t-1", "t-2"}
 
     @pytest.mark.parametrize("bad_trace_id", [None, "", 42, 3.14, b"bytes-id", []])
-    def test_skips_spans_with_non_string_trace_id(self, bad_trace_id: object) -> None:
+    def test_refuses_unattributable_spans(self, bad_trace_id: object) -> None:
         spans = [
             _make_root_span("good"),
             {"trace_id": bad_trace_id, "parent_id": None, "input": {"value": "x"}},
@@ -100,9 +103,9 @@ class TestSpanGrouping:
             spans_provider=lambda: spans,
             cohort_classifier=_classify_baseline,
         )
-        traces = list(source.iter_traces())
-        assert len(traces) == 1
-        assert traces[0].trace_id == "good"
+        with pytest.raises(TraceSourceError) as error:
+            next(source.iter_traces())
+        assert error.value.reason == TraceSourceError.Reason.INVALID_RESPONSE
 
     def test_root_span_provides_user_content(self) -> None:
         spans = [_make_root_span("t-1", user_input="Q?", llm_output="A.")]
@@ -120,6 +123,7 @@ class TestSpanGrouping:
         spans = [
             {
                 "trace_id": "t-1",
+                "span_id": "root-t-1",
                 "parent_id": None,
                 "span_kind": "agent",
                 "input": {"messages": [{"role": "user", "content": "hi there"}]},
@@ -172,7 +176,7 @@ class TestToolSpansProjection:
         spans = [
             _make_root_span("t-1"),
             _make_child_span("t-1", parent_id="root-t-1"),
-            _make_child_span("t-1", parent_id="root-t-1"),
+            {**_make_child_span("t-1", parent_id="root-t-1"), "span_id": "tool-2"},
         ]
         source = DatadogTraceSource(
             spans_provider=lambda: spans,
@@ -197,6 +201,7 @@ class TestToolSpansProjection:
 
         child_with_content = {
             "trace_id": "t-1",
+            "span_id": "tool-1",
             "parent_id": "root-t-1",
             "span_kind": "tool",
             "name": "search",
@@ -220,6 +225,7 @@ class TestToolSpansProjection:
 
         child_with_pii = {
             "trace_id": "t-1",
+            "span_id": "tool-1",
             "parent_id": "root-t-1",
             "span_kind": "tool",
             "name": "search",
@@ -248,28 +254,68 @@ class TestToolSpansProjection:
 
 
 class TestRootIdentificationCorrectness:
-    """Cardinal #1: a child `llm` span whose parent_id was dropped upstream
-    must NOT be picked as the trace root (it would surface the model prompt
-    as the user's question). Only `agent` / `workflow` are root-kind
-    fallbacks."""
-
-    def test_llm_kind_without_parent_is_not_root(self) -> None:
+    @pytest.mark.parametrize(
+        "links",
+        [
+            [("a", "missing")],  # no root
+            [("a", None), ("b", None)],  # a child lost its parent
+            [("a", None), ("a", "a")],  # duplicate
+            [("a", None), ("b", "missing")],
+            [("a", None), ("b", "c"), ("c", "b")],
+            [("a", None), ("b", 42)],
+            [("a", None), (" ", "a")],
+            [(None, None)],
+        ],
+    )
+    def test_refuses_untrustworthy_parent_links(self, links):
         spans = [
-            _make_root_span("t-1", user_input="user's question", llm_output="agent's answer"),
             {
-                "trace_id": "t-1",
-                "parent_id": None,  # simulated missing parent
-                "span_kind": "llm",
-                "input": {"value": "internal prompt to the model"},
-                "output": {"value": "model raw completion"},
-            },
+                **_make_root_span("t"),
+                "span_id": key,
+                "parent_id": parent,
+                "span_kind": "llm" if key == "b" else "agent",
+            }
+            for key, parent in links
         ]
-        source = DatadogTraceSource(
-            spans_provider=lambda: spans,
-            cohort_classifier=_classify_baseline,
-        )
-        [trace] = list(source.iter_traces())
-        assert trace.user_message.unwrap(reason="root-id test") == "user's question"
+        source = DatadogTraceSource(lambda: spans, _classify_baseline)
+        with pytest.raises(TraceSourceError) as error:
+            next(source.iter_traces())
+        assert error.value.reason == TraceSourceError.Reason.DATADOG_SPAN_TREE
+
+    @pytest.mark.parametrize("kind", ["workflow", "agent"])
+    def test_only_structural_root_supplies_context(self, kind):
+        root = {**_make_root_span("t"), "tags": ["root"]}
+        child = {
+            **_make_root_span("t", user_input="internal", llm_output="private"),
+            "parent_id": "root-t",
+            "span_id": "child",
+            "span_kind": kind,
+            "session_id": "other",
+            "tags": ["child"],
+        }
+        leaf = _make_child_span("t", "child")
+        for order in permutations([root, child, leaf]):
+            source = DatadogTraceSource(lambda order=order: order, _classify_baseline)
+            [trace] = source.iter_traces()
+            assert trace.user_message.unwrap(reason="test") == "hello"
+            assert trace.original_response.unwrap(reason="test") == "world"
+            assert trace.cluster_key == "session-t"
+            assert trace.metadata["tags"] == ["root"]
+            assert len(trace.tool_spans) == 2
+
+    @pytest.mark.parametrize("key", ["input", "output"])
+    @pytest.mark.parametrize(
+        "value", [None, " ", {}, {"value": ""}, {"messages": []}, {"messages": [{"content": None}]}]
+    )
+    def test_empty_root_content_preserves_selection(self, key, value):
+        root = {**_make_root_span("t"), "tags": ["retail"], key: value}
+        source = DatadogTraceSource(lambda: [root], _classify_baseline)
+        [trace] = source.iter_traces()
+        assert trace.skip_reason == TraceSkipReason.ROOT_CONTENT_MISSING
+        assert trace.cluster_key == "session-t"
+        assert trace.metadata["tags"] == ["retail"]
+        assert trace.original_response.unwrap(reason="test") == ""
+        assert trace.user_message.unwrap(reason="test") == ""
 
 
 class TestSensitiveWrappingAtIngress:

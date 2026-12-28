@@ -114,6 +114,10 @@ class TraceSourceError(ValueError):
         CLIENT_SETUP = (
             "could not initialize the Langfuse SDK. Check LANGFUSE_HOST and the installed SDK."
         )
+        DATADOG_SPAN_TREE = (
+            "returned an invalid Datadog span tree. Export one root and all linked spans "
+            "with unique span IDs per trace."
+        )
         DATADOG_CLIENT_SETUP = "requires HTTPX. Install the whatifd-datadog[live] extra."
 
     def __init__(

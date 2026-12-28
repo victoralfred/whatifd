@@ -22,6 +22,10 @@ Format per entry:
 
 ## Open cascades (must resolve before schema freeze)
 
+### Simulation W21 — Datadog root integrity
+
+The first workflow or agent in an export can be a child. Resolve a unique parentless span and validate per-trace span IDs and connectivity before projecting replay inputs. Unattributable spans and ambiguous trees stop the snapshot before replay. A valid tree with missing root text retains its cohort, tags and session for selection and missing-outcome accounting. This supersedes the earlier span-kind fallback.
+
 ### Follow-up audit W19/W20 — score identity and GitLab bundle verification
 
 **Score identity** Require each `JudgeResult.trace_id` to match its `ScoreCase`. A mismatched result was previously counted toward Ship. Record it as a score failure with a fixed reason and preserve the replay count. Report judge identity from accepted scores.

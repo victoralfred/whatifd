@@ -41,7 +41,7 @@ dev = [
 # and supply the client themselves; the adapter is API-agnostic
 # beyond the span-iterator shape.
 live = [
-  "arize-phoenix-client>=1.0,<2.0",
+  "arize-phoenix-client>=1.0,<6.0",
 ]
 
 [project.urls]

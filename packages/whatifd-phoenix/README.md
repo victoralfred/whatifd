@@ -37,7 +37,10 @@ def spans_provider():
 
 
 def classify(spans):
-    return "failure" if any(span.get("attributes.tag.failed") for span in spans) else "baseline"
+    failed = any(
+        span.get(key) is True for span in spans for key in ("tag.failed", "attributes.tag.failed")
+    )
+    return "failure" if failed else "baseline"
 
 
 source = PhoenixTraceSource(
@@ -54,6 +57,8 @@ Keep trace and span identifiers and parent links in the export. Use a query and 
 | Replay content | `attributes.input.value`, `attributes.output.value` | `attributes` with `input.value` and `output.value` |
 
 Input and output values are normalized to `input.value` and `output.value` and wrapped as `Sensitive[str]` before the classifier receives them. A present root `session.id` supplies the cluster key. A missing or ambiguous root, missing root content, duplicate span IDs, and orphaned or cyclic parent links mark a trace unusable. A record without a trace identity fails the snapshot because the adapter cannot attribute it to a trace.
+
+The adapter normalizes `tag.failed` in flat records and nested attributes, including the `attributes.tag.failed` DataFrame column. It accepts booleans and the strings `"true"` and `"false"` regardless of case or surrounding whitespace. Missing, null and floating-point NaN placeholders supply no flag. Numbers, other strings and contradictory aliases on one span invalidate the snapshot before replay. The default CLI classifier assigns a trace to the failure cohort if any span explicitly reports true.
 
 For conflicting or unencodable span records, the classifier receives only the span’s identity and kind, a wrapped session ID when present, and explicit boolean failure flags.
 

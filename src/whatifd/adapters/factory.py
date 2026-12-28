@@ -318,28 +318,17 @@ def _build_phoenix_source(cfg: SourceConfig) -> TraceSource:
             "`pip install whatifd-phoenix` (or `uv pip install whatifd-phoenix`)."
         ) from exc
 
-    # Default cohort classifier. Mirrors the SHAPE of the langfuse
-    # default (`_build_langfuse_source` above) — both return the two
-    # cohort labels — but NOT its implementation: the langfuse closure
-    # takes a Langfuse `Trace` object and tests `trace.tags` for the
-    # string "failure"; this one takes a `list[dict]` of OpenInference
-    # spans and tests span attribute keys (`tag.failed`). Different
-    # input types AND different failure signals — only the failure/
-    # baseline return is shared. A shared `_tag_based_cohort_classifier`
-    # helper (PR #110 doctrine-review suggestion) was declined for this
-    # reason: it would be a forced abstraction over two genuinely
-    # different per-adapter defaults, parameterized down to a predicate
-    # that each caller still writes. The real consolidation is the v0.3
-    # config-driven classifier registry (cascade-catalog
-    # "cohort_classifier configurable"), where both defaults become
-    # registry entries keyed by adapter. Until then the inline closures
-    # are the lower-blast-radius default.
     def _default_classifier(spans: list[dict[str, object]]) -> str:
+        # The adapter normalizes both aliases. Refuse untyped values from
+        # older adapters rather than interpreting a nonempty "false" as true.
+        failed = False
         for span in spans:
             for key in ("attributes.tag.failed", "tag.failed"):
-                if span.get(key):
-                    return "failure"
-        return "baseline"
+                flag = span.get(key, False)
+                if not isinstance(flag, bool):
+                    raise TraceSourceError(TraceSourceError.Reason.PHOENIX_FAILURE_FLAG)
+                failed = failed or flag
+        return "failure" if failed else "baseline"
 
     source: TraceSource = PhoenixTraceSource(
         # `provider` is resolved from a user-supplied `python:<module>:<attr>`

@@ -31,7 +31,10 @@ from whatifd.adapters.pii import wrap_pii_attributes
 from whatifd.adapters.protocols import (
     AdapterMetadata,
     RawTrace,
+    TraceSkipReason,
+    TraceSourceError,
 )
+from whatifd.adapters.span_tree import spans_reach_root
 from whatifd.adapters.tool_recording import (
     CAPTURED_IO,
     MISSING,
@@ -65,18 +68,6 @@ _ATTR_OUTPUT = "output"
 # never double-exposes through `RawTrace.metadata` (cardinal #5).
 _CONTENT_ATTRS = frozenset({_ATTR_INPUT, _ATTR_OUTPUT, CAPTURED_IO})
 
-# Root-span kind fallback. Datadog LLM-Obs span kinds are lowercase
-# (`agent`, `workflow`, `llm`, `tool`, `task`, `embedding`, `retrieval`).
-# `agent` and `workflow` are top-level orchestration kinds; a span with no
-# `parent_id` and one of these kinds is the trace root.
-#
-# `llm` is INTENTIONALLY EXCLUDED (mirrors the Phoenix adapter's rationale):
-# a child LLM-call span whose `parent_id` was dropped upstream would
-# otherwise be misidentified as the trace root and surface the model prompt
-# as the trace's `user_message` — a silent wrong result, not a structured
-# failure (cardinal #1).
-_ROOT_SPAN_KINDS = frozenset({"agent", "workflow"})
-
 
 def _stringify(value: object) -> str:
     """Project an arbitrary attribute value into a canonical string.
@@ -94,13 +85,13 @@ def _stringify(value: object) -> str:
     return decoded
 
 
-def _io_to_str(io_value: object) -> str:
+def _io_to_str(io_value: object, *, root: bool = False) -> str:
     """Project a Datadog `SearchedIO` (`{value, messages}`) into a string.
 
     The Export API returns span `input` / `output` as a `SearchedIO` object
     with a `value` (a rendered string) and/or a `messages` array. Prefer
-    `value`; fall back to concatenating message `content` fields; finally
-    fall back to a canonical-JSON dump so nothing is silently dropped.
+    `value`; fall back to concatenating message `content` fields; preserve
+    structured child payloads as JSON. Root content must be usable text.
     Plain strings (some spans store the raw string) pass through.
     """
     if io_value is None:
@@ -109,20 +100,21 @@ def _io_to_str(io_value: object) -> str:
         return io_value
     if isinstance(io_value, dict):
         value = io_value.get("value")
-        if isinstance(value, str) and value:
+        if isinstance(value, str) and value.strip():
             return value
         messages = io_value.get("messages")
         if isinstance(messages, list) and messages:
             parts = [
-                str(m.get("content", ""))
+                content
                 for m in messages
-                if isinstance(m, dict) and m.get("content")
+                if isinstance(m, dict)
+                and isinstance(content := m.get("content"), str)
+                and content.strip()
             ]
             if parts:
                 return "\n".join(parts)
-    # Structured but neither value nor messages usable — canonicalize the
-    # whole object rather than drop it (cardinal #1: no silent loss).
-    return _stringify(io_value)
+    # An empty envelope such as {"messages": []} is not a recorded answer.
+    return "" if root else _stringify(io_value)
 
 
 def _wrap_user_content_in_span(span: dict[str, object]) -> dict[str, object]:
@@ -197,19 +189,26 @@ def _project_tool_span(span: dict[str, object]) -> ToolSpan:
     )
 
 
-def _is_root_span(span: dict[str, object]) -> bool:
-    """Identify the root span of a trace.
-
-    Prefers (a) no `parent_id` for correctness — a trace's root is
-    structurally the span with no parent — and falls back to (b) an
-    orchestration `span_kind` (`agent` / `workflow`) for malformed traces
-    where `parent_id` was dropped upstream. `llm` is intentionally excluded
-    from the fallback set (see `_ROOT_SPAN_KINDS`).
-    """
-    if span.get(_ATTR_PARENT_ID) in (None, ""):
-        return True
-    kind = span.get(_ATTR_SPAN_KIND)
-    return kind in _ROOT_SPAN_KINDS
+def _trace_root(spans: list[dict[str, object]]) -> dict[str, object]:
+    """Resolve the structural root before deriving tags, session or replay inputs."""
+    parents: dict[str, str | None] = {}
+    root = None
+    root_id = None
+    for span in spans:
+        span_id = span.get("span_id")
+        parent = span.get(_ATTR_PARENT_ID)
+        if not isinstance(span_id, str) or not span_id.strip() or span_id in parents:
+            raise TraceSourceError(TraceSourceError.Reason.DATADOG_SPAN_TREE)
+        if parent is not None and not isinstance(parent, str):
+            raise TraceSourceError(TraceSourceError.Reason.DATADOG_SPAN_TREE)
+        if not parent:
+            if root is not None:
+                raise TraceSourceError(TraceSourceError.Reason.DATADOG_SPAN_TREE)
+            root, root_id = span, span_id
+        parents[span_id] = parent or None
+    if root is None or root_id is None or not spans_reach_root(parents, root_id):
+        raise TraceSourceError(TraceSourceError.Reason.DATADOG_SPAN_TREE)
+    return root
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,17 +242,18 @@ class DatadogTraceSource:
         budget = SpanBudget(self.max_source_spans, self.max_source_bytes)
         for span in self.spans_provider():
             budget.add(span)
+            if not isinstance(span, dict):
+                raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE)
             trace_id = span.get(_ATTR_TRACE_ID)
-            if not isinstance(trace_id, str) or not trace_id:
-                _log.debug(
-                    "DatadogTraceSource: span missing %s. Skipping.",
-                    _ATTR_TRACE_ID,
-                )
-                continue
+            if not isinstance(trace_id, str) or not trace_id.strip():
+                raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE)
             # Cardinal #5: pre-wrap input/output on EVERY span (not just the
             # root) before the classifier sees them — a child span may carry
             # user content in its own input/output (e.g., a sub-agent call).
-            spans_by_trace[trace_id].append(_wrap_user_content_in_span(span))
+            try:
+                spans_by_trace[trace_id].append(_wrap_user_content_in_span(span))
+            except (TypeError, ValueError, RecursionError):
+                raise TraceSourceError(TraceSourceError.Reason.INVALID_RESPONSE) from None
 
         for emitted, trace_id in enumerate(tuple(spans_by_trace)):
             if self.max_traces is not None and emitted >= self.max_traces:
@@ -271,45 +271,29 @@ class DatadogTraceSource:
         )
 
     def cluster_key_support(self) -> ClusterKeySupport:
-        # v0.2: empty. Datadog spans carry `session_id` / `trace_id`, but
-        # using either as a cluster key would be an unannounced inferential
-        # commitment (cardinal #10). v0.3+ may add explicit per-attribute
-        # opt-in; for now the source declares no clusters and the
-        # methodology disclosure reflects that honestly.
         return ClusterKeySupport(available_keys=("session_id",))
 
     def _project(self, trace_id: str, spans: list[dict[str, object]]) -> RawTrace:
-        # Defensive: an empty `spans` list is structurally impossible under
-        # the current iter_traces (a span is only grouped if it has a valid
-        # trace_id). Cardinal #1 belt-and-suspenders for a future refactor.
-        if not spans:
+        root = _trace_root(spans)
+        captured_input, captured_output = read_captured_io(root)
+        question = _io_to_str(captured_input, root=True)
+        answer = _io_to_str(captured_output, root=True)
+        session_id = root.get("session_id")
+        cluster_key = session_id if isinstance(session_id, str) else None
+        cohort = self.cohort_classifier(spans)
+        metadata = wrap_pii_attributes({k: v for k, v in root.items() if k not in _CONTENT_ATTRS})
+        if not question.strip() or not answer.strip():
+            # Keep the unit eligible for the same tag filters and session grouping.
             return RawTrace(
                 trace_id=trace_id,
-                cohort=self.cohort_classifier(spans),
+                cohort=cohort,
                 user_message=Sensitive("", classification="user_content"),
                 original_response=Sensitive("", classification="user_content"),
-                metadata={},
+                cluster_key=cluster_key,
+                metadata=metadata,
+                skip_reason=TraceSkipReason.ROOT_CONTENT_MISSING,
             )
 
-        roots = [s for s in spans if _is_root_span(s)]
-        root = roots[0] if roots else spans[0]
-
-        # input/output arrived pre-wrapped as Sensitive[str] from
-        # _wrap_user_content_in_span. Re-bind to the typed RawTrace slots;
-        # fall back to an empty Sensitive[""] if the root lacks them
-        # (downstream guards surface that as a structured failure).
-        wrapped_input = root.get(_ATTR_INPUT)
-        wrapped_output = root.get(_ATTR_OUTPUT)
-        user_message = (
-            wrapped_input
-            if isinstance(wrapped_input, Sensitive)
-            else Sensitive(_io_to_str(wrapped_input), classification="user_content")
-        )
-        original_response = (
-            wrapped_output
-            if isinstance(wrapped_output, Sensitive)
-            else Sensitive(_io_to_str(wrapped_output), classification="user_content")
-        )
         # Project non-root spans into `RawTrace.tool_spans`. Identity
         # comparison (`s is not root`) is correct because `root` was picked
         # from `spans`.
@@ -321,23 +305,15 @@ class DatadogTraceSource:
                 include=lambda span: str(span.get(_ATTR_SPAN_KIND) or "tool").lower() == "tool",
             )
         ]
-        captured_input, _ = read_captured_io(root)
-        session_id = root.get("session_id")
-
         return RawTrace(
             trace_id=trace_id,
-            cohort=self.cohort_classifier(spans),
-            user_message=user_message,
-            original_response=original_response,
+            cohort=cohort,
+            user_message=Sensitive(question, classification="user_content"),
+            original_response=Sensitive(answer, classification="user_content"),
             tool_spans=tool_spans,
-            cluster_key=session_id if isinstance(session_id, str) else None,
+            cluster_key=cluster_key,
             replay_context=structured_input(captured_input),
-            # Wrap PII-bearing attributes at the boundary (cardinal #5,
-            # issue #87). `wrap_pii_attributes` wraps registered keys as
-            # Sensitive[str] and passes everything else through.
-            metadata=wrap_pii_attributes(
-                {k: v for k, v in root.items() if k not in _CONTENT_ATTRS}
-            ),
+            metadata=metadata,
         )
 
 

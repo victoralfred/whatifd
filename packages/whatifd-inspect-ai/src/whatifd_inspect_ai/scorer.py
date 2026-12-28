@@ -25,6 +25,7 @@ from whatifd.adapters.protocols import (
 from whatifd.cache.keying import CacheKeyComponents
 from whatifd.contract import ScoreCase
 from whatifd.deadlines import DeadlineExceededError, await_with_deadline
+from whatifd.replay.closure_errors import is_paired_delta
 from whatifd.types.sensitive import Sensitive
 
 _log = logging.getLogger(__name__)
@@ -188,11 +189,9 @@ class InspectAIScorer:
     def _project_score(self, case: ScoreCase, raw: _ScoreLike | None) -> JudgeResult:
         """Project an Inspect AI `Score | None` into a `JudgeResult`.
 
-        `None` → cardinal-#1 structural failure
-        (`JudgeResult.score=None`). A `Score` with non-numeric
-        `value` is also surfaced as `score=None` with a rationale
-        pointing at the projection failure; downstream guards see
-        the structured signal rather than crashing on `float(...)`.
+        Missing results and invalid paired deltas surface as structural
+        failures (`JudgeResult.score=None`). Validate before conversion
+        because `float(True)` would turn a pass/fail label into a gain.
         """
         if raw is None:
             return JudgeResult(
@@ -206,12 +205,10 @@ class InspectAIScorer:
                 judge_model_snapshot=self.judge_model_snapshot,
             )
 
-        score_value: float | None
-        try:
-            score_value = float(raw.value)
-        except (TypeError, ValueError):
-            _log.debug("Inspect AI Score.value did not contain a numeric result.")
-            score_value = None
+        value = raw.value
+        score_value = float(value) if is_paired_delta(value) else None
+        if score_value is None:
+            _log.debug("Inspect AI Score.value did not contain a numeric result in [-1, 1].")
 
         explanation_raw = "" if raw.explanation is None else str(raw.explanation)
         return JudgeResult(

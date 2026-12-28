@@ -1363,6 +1363,14 @@ The doctrine-bot review on PR #104 (post-merge) flagged this as a tracking gap: 
 
 > **Ordering convention:** entries are reverse-chronological — newest at the top, oldest at the bottom. New resolved cascades are PREPENDED to this section, not appended. Reasoning: a contributor scanning for "what shipped recently" or "what's the latest doctrine on X" gets the answer in the first few entries instead of paging to the end. The original v0.1 entries (PRs #26, #31, etc.) sit at the bottom because they were resolved earliest; the most recent v0.2 phases sit at the top.
 
+### Simulation W24 — synthetic scoring (resolved)
+
+A default +0.5 made every replay look better. Even zero would count as evidence for a regression check. The default `StubScorer` now supplies no score, so only explicit fixtures can produce demo deltas. `test_populated_source_with_stub_scorer_cannot_pass` drives the GitHub Action fork step with a populated Phoenix source and checks the verified Inconclusive report.
+
+### Simulation W23 — Inspect AI score types (resolved)
+
+Converting Boolean labels to floats erased the difference between a pass/fail result and a measured delta. Apply the core paired-delta predicate to the raw value. A rejected score retains the replay in the denominator and supplies no judge provenance. The adapter projection tests and `test_fork_rejects_invalid_paired_scores` exercise the contract.
+
 ### Phoenix `tool_spans` projection (partial; content-stripped) — F-2.2 fix (resolved 2026-05-16)
 
 **Source decision:** Production-hardening review F-2.2: `PhoenixTraceSource._project` pre-wrapped `input.value`/`output.value` on every span via `_wrap_user_content_in_span`, then discarded all non-root spans — `RawTrace.tool_spans` stayed at the empty-list default. Consumers reading the verdict report had no visibility into tool-call structure (which tools fired, in what order, with what timing). The wrapped child-span content was wasted work; the dropped tool-span structure was lost information.

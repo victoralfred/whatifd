@@ -339,17 +339,8 @@ def test_build_scorer_stub_returns_stub_scorer() -> None:
     assert isinstance(scorer, StubScorer)
 
 
-def test_build_scorer_stub_default_score_fn_returns_constant_0_5() -> None:
-    """The stub scorer's default `score_fn` returns the constant
-    `0.5` (not 0.0, not None). Pin this so:
-
-    1. The CHANGELOG / docs / factory comment claim of "constant
-       0.5" stays empirically truthful.
-    2. A future change to `_default_score_fn` that flips the
-       constant to e.g. 0.0 (which would silently re-shape the
-       'real run accidentally uses stub' failure mode from
-       'misleading Ship' to 'misleading Don't-Ship') fails first.
-    """
+def test_build_scorer_stub_supplies_no_release_evidence() -> None:
+    """A populated source must never acquire improvements from a config-only stub."""
     from whatifd.contract import ReplayOutput, ScoreCase, TraceInput, TraceOutput
 
     scorer = build_scorer(ScorerConfig(adapter="stub"))
@@ -361,7 +352,7 @@ def test_build_scorer_stub_default_score_fn_returns_constant_0_5() -> None:
         replayed_output=ReplayOutput(text="replay"),
     )
     result = scorer.score(case)
-    assert result.score == 0.5
+    assert result.score is None
 
 
 def test_build_scorer_satisfies_protocol() -> None:

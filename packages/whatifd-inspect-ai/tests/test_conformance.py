@@ -35,7 +35,7 @@ from whatifd_inspect_ai import InspectAIScorer
 
 @dataclass
 class _FakeScore:
-    value: float | None
+    value: object
     explanation: str
     answer: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
@@ -144,23 +144,35 @@ class TestInspectAISpecificBehaviors:
         assert "RuntimeError" in unwrapped
         assert "scorer outage" in unwrapped
 
-    def test_non_numeric_score_value_coerces_to_none(self) -> None:
-        # An Inspect AI scorer that returns a non-numeric value
-        # (e.g., a string label) projects to score=None instead of
-        # crashing on float(). The pipeline gets the structured
-        # signal.
-        def _string_value(case: ScoreCase) -> _FakeScore:
-            return _FakeScore(value="high", explanation="string label")  # type: ignore[arg-type]
-
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (True, None),
+            (False, None),
+            ("high", None),
+            ("0.5", None),
+            (float("nan"), None),
+            (float("inf"), None),
+            (10**400, None),
+            (-1, -1.0),
+            (-0.25, -0.25),
+            (0, 0.0),
+            (0.25, 0.25),
+            (1, 1.0),
+        ],
+    )
+    def test_projection_requires_a_numeric_paired_delta(
+        self, value: object, expected: float | None
+    ) -> None:
         scorer = InspectAIScorer(
-            score_fn=_string_value,
+            score_fn=lambda _: _FakeScore(value=value, explanation="fixture"),
             judge_provider="anthropic",
             judge_model_id="claude-opus-4-7",
             rubric_id="test",
             rubric_text="r",
         )
         result = scorer.score(self._case())
-        assert result.score is None
+        assert result.score == expected
 
     def test_cache_key_components_deterministic(self) -> None:
         scorer = InspectAIScorer(

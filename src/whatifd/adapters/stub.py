@@ -183,18 +183,17 @@ class StubTraceSource:
         return self.cluster_key_support_value
 
 
-# Default scoring function used by `StubScorer` when the caller
-# doesn't supply one — emits 0.5 for every case so the pipeline
-# can run without configuration. Not realistic; tests that need
-# scenario-shaped scores pass an explicit `score_fn`.
-def _default_score_fn(case: ScoreCase) -> float | None:
-    return 0.5
+def _default_score_fn(_case: ScoreCase) -> None:
+    # Even a constant zero would count as evidence of no regression.
+    return None
 
 
 @dataclass(frozen=True, slots=True)
 class StubScorer:
     """Fixture-driven `Scorer`.
 
+    The default supplies no score. Demos and tests that need numeric
+    outcomes must supply a fixture explicitly.
     `score_fn` is a callable `(ScoreCase) -> float | None`; returning
     `None` signals structural scoring failure (cardinal #1). The
     rationale is fixed at construction so tests can assert the

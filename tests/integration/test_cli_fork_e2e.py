@@ -214,6 +214,9 @@ def test_fork_applies_each_cohort_limit_before_replay(
 def test_fork_applies_tag_filter_before_limit_and_floor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(
+        whatifd.adapters, "build_scorer", lambda _cfg: StubScorer(score_fn=lambda _: 0.5)
+    )
     traces = [
         StubTraceSpec(f"baseline-{i}", f"fixture {i}", "original", cohort="baseline").to_raw_trace()
         for i in range(8)
@@ -319,11 +322,11 @@ def test_fork_reports_langfuse_sdk_setup_failure(
     assert provider_detail not in (tmp_path / "verdict.md").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("invalid", ["NaN", "Infinity", "-Infinity", "1.01"])
+@pytest.mark.parametrize("invalid", [True, False, float("nan"), float("inf"), float("-inf"), 1.01])
 def test_fork_rejects_invalid_paired_scores(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, invalid: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, invalid: float | bool
 ) -> None:
-    _patch_source(monkeypatch, baseline=5)
+    _patch_source(monkeypatch, baseline=100)
 
     def score(_case):
         return types.SimpleNamespace(value=invalid, explanation="fixture")
@@ -332,7 +335,7 @@ def test_fork_rejects_invalid_paired_scores(
     cfg_path = _write_config(tmp_path)
     cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     cfg["experiment_shape"] = "regression_check"
-    del cfg["selection"]["failure_cohort"]
+    cfg["selection"] = {"baseline_cohort": {"limit": 100}}
     cfg["scorer"] = {
         "adapter": "inspect_ai",
         "score_fn": f"python:{_RUNNER_FIXTURE_MODULE}:score",
@@ -346,14 +349,15 @@ def test_fork_rejects_invalid_paired_scores(
     exit_code, report = _fork_json(tmp_path, cfg_path)
     assert exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
     assert report["verdict_state"] == "inconclusive"
+    assert report["methodology"]["judge"]["judge_model"] == "unavailable"
     (cohort,) = report["cohort_results"]
-    assert cohort["selected"] == 5
-    assert cohort["replayed"] == 5
+    assert cohort["selected"] == 100
+    assert cohort["replayed"] == 100
     assert cohort["scored"] == 0
     assert cohort["unchanged_count"] == 0
     assert cohort["median_delta"] is None
     assert cohort["ci_computable"] is False
-    assert len(report["failures"]) == 5
+    assert len(report["failures"]) == 100
     assert {failure["code"] for failure in report["failures"]} == {"scorer_invalid_output"}
     assert {failure["details"]["provider"] for failure in report["failures"]} == {"inspect_ai"}
 
@@ -809,6 +813,9 @@ def test_whatif_fork_e2e_bad_runner_target_setup_failure(
 def test_experimental_diff_checks_bundle_compatibility(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, incompatibility: str
 ) -> None:
+    monkeypatch.setattr(
+        whatifd.adapters, "build_scorer", lambda _cfg: StubScorer(score_fn=lambda _: 0.5)
+    )
     monkeypatch.chdir(tmp_path)
     key = "a7" * 32
     monkeypatch.setenv("WHATIFD_COMPARISON_KEY", key)

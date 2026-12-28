@@ -23,6 +23,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, TypedDict, cast
@@ -325,6 +326,72 @@ whatifd() {
         assert values["verdict"] == ("ship" if expected == "0" else "inconclusive")
         for key in ("bundle_dir", "report_json", "report_md"):
             assert values[key] == (paths[key] if expected == "0" else "")
+
+    def test_populated_source_with_stub_scorer_cannot_pass(
+        self, action: ActionYmlData, tmp_path: Path
+    ) -> None:
+        """Run the actual fork and verification commands against enough traces to Ship."""
+        if shutil.which("bash") is None or shutil.which("jq") is None:
+            pytest.skip("Bash and jq are required to exercise the fork step.")
+        (tmp_path / "agent.py").write_text(
+            """
+from whatifd.contract import ReplayOutput
+
+def spans():
+    for i in range(100):
+        yield {
+            "context": {"trace_id": f"t-{i}", "span_id": f"s-{i}"},
+            "span_kind": "AGENT",
+            "attributes": {"input.value": "question", "output.value": "correct"},
+        }
+
+def run(trace_input, config, tool_cache):
+    return ReplayOutput(text="incorrect")
+""",
+            encoding="utf-8",
+        )
+        config = {
+            "source": {"adapter": "phoenix", "spans_provider": "python:agent:spans"},
+            "target": {"runner": "python:agent:run"},
+            "experiment_shape": "regression_check",
+            "selection": {"baseline_cohort": {"limit": 100}},
+            "change": {"system_prompt": "changed"},
+            "scorer": {"adapter": "stub"},
+            "decision": {},
+            "reporting": {},
+            "timeouts": {},
+        }
+        (tmp_path / "fixture.yml").write_text(yaml.safe_dump(config), encoding="utf-8")
+        output = tmp_path / "github-output"
+        cli = """
+whatifd() {
+    "$FIXTURE_PYTHON" -c 'from whatifd.cli import app; app()' "$@"
+}
+"""
+        subprocess.run(
+            ["bash", "-c", cli + _step_by_id(action, "fork")["run"]],
+            cwd=tmp_path,
+            env={
+                "PATH": os.environ["PATH"],
+                "FIXTURE_PYTHON": sys.executable,
+                "WHATIFD_CONFIG": "fixture.yml",
+                "WHATIFD_PROFILE": "",
+                "GITHUB_OUTPUT": str(output),
+            },
+            check=True,
+            timeout=30,
+        )
+        values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        assert values["exit_code"] == "2"
+        assert values["verdict"] == "inconclusive"
+        report = json.loads((tmp_path / values["report_json"]).read_text())
+        assert report["verdict_state"] == "inconclusive"
+        (cohort,) = report["cohort_results"]
+        assert (cohort["selected"], cohort["replayed"], cohort["scored"]) == (100, 100, 0)
+        assert len(report["failures"]) == 100
+        assert {f["code"] for f in report["failures"]} == {"scorer_invalid_output"}
+        assert {f["details"]["provider"] for f in report["failures"]} == {"stub"}
+        assert "scorer.adapter=inspect_ai" in report["failures"][0]["message"]
 
 
 class TestStepGuards:

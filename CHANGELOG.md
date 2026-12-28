@@ -21,6 +21,8 @@ change is called out under `### Changed (BREAKING)`.
 
 ### Fixed
 
+- **W24** The default stub scorer supplies no score. Previously it awarded every replay a +0.5 improvement. A populated `whatifd fork` run with `scorer.adapter: stub` now returns Inconclusive (exit 2). Use `whatifd demo ship` for examples or provide an explicit fixture callback to `StubScorer` in tests.
+- **W23** The Inspect AI adapter checks paired deltas before converting them to floats. Boolean labels and numeric strings now count as invalid scores. Replayed traces stay in the cohort denominator.
 - Parse Phoenix failure flags before cohort selection so string `"false"` and Boolean false keep the same baseline. Reject unknown flags and conflicting aliases before replay.
 - Resolve Datadog replay inputs from the unique structural root regardless of span order. Invalid trace identities or disconnected trees stop selection. Missing root content counts as unusable evidence.
 - Count a judge result only when its trace ID matches the scored case and its paired delta is valid. Mismatches become score failures and do not affect judge provenance.

@@ -221,7 +221,7 @@ def test_provider_tool_transcript_through_replay(provider, scenario: str) -> Non
 def _run_tool_fixture(source: TraceSource, run):
     delta = build_delta_fn(
         loaded_runner=LoadedRunner(callable_=run, kind="sync", reference="fixture"),
-        scorer=StubScorer(),
+        scorer=StubScorer(score_fn=lambda _: 0.5),
         change=ChangeConfig(system_prompt="x"),
         replay_timeout_seconds=10.0,
     )

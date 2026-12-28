@@ -333,12 +333,8 @@ def test_change_config_system_prompt_threads_through_replay_config() -> None:
     assert received[0].system_prompt == "THE NEW PROMPT"
 
 
-def test_stub_scorer_returns_constant_0_5() -> None:
-    """The factory's StubScorer default returns 0.5 (pinned in PR
-    #68); the closure surfaces that to the pipeline. End-to-end
-    integration sanity check: build_delta_fn + StubScorer +
-    sync_runner produces 0.5 deltas across the board."""
-    scorer: Scorer = StubScorer()
+def test_explicit_stub_fixture_still_supplies_demo_deltas() -> None:
+    scorer: Scorer = StubScorer(score_fn=lambda _: 0.5)
     delta_fn = build_delta_fn(
         loaded_runner=_loaded(_sync_runner, "sync"),
         scorer=scorer,

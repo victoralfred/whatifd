@@ -1,11 +1,13 @@
 """Regression controls for the two synthetic verdict reversals (W21, W22)."""
 
+import sys
 from dataclasses import replace
 
 import pytest
 from whatifd_datadog import DatadogTraceSource
 
-from whatifd.config import CohortSelectionConfig, SelectionConfig
+from whatifd.adapters.factory import build_trace_source
+from whatifd.config import CohortSelectionConfig, SelectionConfig, SourceConfig
 from whatifd.pipeline import run_pipeline
 from whatifd.types.policy import DecisionPolicy, TrustFloor
 
@@ -103,3 +105,37 @@ def test_datadog_ambiguous_last_trace_stops_replay_of_earlier_traces():
     assert failure.code == "source_snapshot_unavailable"
     assert failure.details["reason"] == "datadog_span_tree"
     assert "private" not in repr(failure)
+
+
+def _phoenix_source(monkeypatch, flag):
+    def spans():
+        for i in range(100):
+            yield {
+                "context": {"trace_id": str(i), "span_id": "root"},
+                "attributes": {
+                    "input.value": "question",
+                    "output.value": "correct",
+                    "tag.failed": flag if i < 20 else False,
+                },
+            }
+
+    monkeypatch.setattr(sys.modules[__name__], "fixture_spans", spans, raising=False)
+    return build_trace_source(
+        SourceConfig(adapter="phoenix", spans_provider=f"python:{__name__}:fixture_spans")
+    )
+
+
+@pytest.mark.parametrize("flag", [False, "false", " FALSE "])
+def test_phoenix_false_flag_keeps_losses_in_baseline(monkeypatch, flag):
+    _assert_regressions(_phoenix_source(monkeypatch, flag))
+
+
+@pytest.mark.parametrize("flag", [0, 1, "private-invalid-flag"])
+def test_phoenix_ambiguous_flag_stops_selection_before_replay(monkeypatch, flag):
+    report, scored = _evaluate(_phoenix_source(monkeypatch, flag))
+    assert report.verdict_state == "inconclusive"
+    assert not scored
+    (failure,) = report.failures
+    assert failure.code == "source_snapshot_unavailable"
+    assert failure.details["reason"] == "phoenix_failure_flag"
+    assert "private-invalid-flag" not in repr(failure)

@@ -118,6 +118,10 @@ class TraceSourceError(ValueError):
             "returned an invalid Datadog span tree. Export one root and all linked spans "
             "with unique span IDs per trace."
         )
+        PHOENIX_FAILURE_FLAG = (
+            "returned an invalid Phoenix tag.failed. Supply consistent true or false flags "
+            "for each span."
+        )
         DATADOG_CLIENT_SETUP = "requires HTTPX. Install the whatifd-datadog[live] extra."
 
     def __init__(

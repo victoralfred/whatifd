@@ -36,6 +36,7 @@ from collections.abc import Sequence
 
 from whatifd.decision.finding_codes import make_decision_finding
 from whatifd.serialization.decimal import FieldLabel, parse_decimal_string
+from whatifd.statistical import decision_decimal
 from whatifd.types.cohort import CohortResult
 from whatifd.types.finding import DecisionFinding
 from whatifd.types.policy import DecisionPolicy
@@ -66,7 +67,7 @@ def improvement_observation_guard(
     if median_delta_float <= threshold:
         return []
 
-    threshold_str = format(threshold, ".3f")
+    threshold_str = decision_decimal(threshold)
     return [
         make_decision_finding(
             "improvement_observed",

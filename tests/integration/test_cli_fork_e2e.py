@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sys
 import textwrap
 import types
@@ -1002,3 +1003,64 @@ def test_fork_excludes_scores_from_an_unrelated_trace(
     assert "unrelated-private-trace" not in json.dumps(report)
     assert "fixture-stale-model" not in json.dumps(report)
     assert "unrelated-private-trace" not in (tmp_path / "verdict.md").read_text()
+
+
+@pytest.mark.parametrize(
+    ("gain", "epsilon", "width", "limit", "expected"),
+    [
+        (math.nextafter(0.05, 0), 0.05, 0.0, 0.0, "dont_ship"),
+        (0.05, 0.05, 0.0, 0.0, "dont_ship"),
+        (math.nextafter(0.05, 1), 0.05, 0.0, 0.0, "ship"),
+        (0.0504, 0.05, 0.0104, 0.0101, "dont_ship"),
+        (0.0504, 0.0503, 0.0104, math.nextafter(0.0104, 0), "dont_ship"),
+        (0.0504, 0.0503, 0.0104, 0.0104, "ship"),
+        (0.0504, 0.0503, 0.0104, math.nextafter(0.0104, 1), "ship"),
+        (0.0504, 0.0504, 0.0, 0.0, "dont_ship"),
+        (1e-8, 1e-9, 0.0, 0.0, "ship"),
+    ],
+)
+def test_fork_retains_policy_precision_in_verified_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gain: float,
+    epsilon: float,
+    width: float,
+    limit: float,
+    expected: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    _patch_source(monkeypatch, baseline=100, failure=24)
+
+    def paired_delta(case):
+        if case.cohort == "failure":
+            return gain
+        return width if int(case.trace_id.split("-")[-1]) % 2 else 0.0
+
+    monkeypatch.setattr(
+        whatifd.adapters, "build_scorer", lambda _: StubScorer(score_fn=paired_delta)
+    )
+    path = _write_config(tmp_path)
+    config = yaml.safe_load(path.read_text())
+    config["selection"] = {"baseline_cohort": {"limit": 100}, "failure_cohort": {"limit": 24}}
+    config["decision"] = {"practical_delta_epsilon": epsilon, "max_ci_width": limit}
+    path.write_text(yaml.safe_dump(config))
+    runner = CliRunner()
+    result = runner.invoke(app, ["fork", "--config", str(path), "--print-paths"])
+    assert result.exit_code == (0 if expected == "ship" else 1), result.output
+    paths = json.loads(result.stdout)
+    report = json.loads(Path(paths["report_json"]).read_bytes())
+    assert report["verdict_state"] == expected
+    cohorts = {row["name"]: row for row in report["cohort_results"]}
+    failure = cohorts["failure"]
+    assert failure["improved_count"] == (24 if gain > epsilon else 0)
+    assert float(failure["median_delta"]) == gain
+    assert "e" not in failure["median_delta"]
+    assert float(cohorts["baseline"]["ci_upper"]) == width
+    assert cohorts["baseline"]["ci_meaningful"] is (width <= limit)
+    findings = {row["code"]: row["details"] for row in report["decision_findings"]}
+    code = "improvement_observed" if gain > epsilon else "practical_delta_below_threshold"
+    assert float(findings[code]["threshold"]) == epsilon
+    if width > limit:
+        assert float(findings["median_ci_too_wide"]["width"]) == width
+    verified = runner.invoke(app, ["verify-bundle", paths["bundle_dir"]])
+    assert verified.exit_code == 0, verified.output

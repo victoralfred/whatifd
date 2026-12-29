@@ -61,7 +61,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from whatifd.decision.finding_codes import make_decision_finding
 from whatifd.decision.floor import FloorFailureSet, FloorPassedProof, evaluate_floor
@@ -272,7 +272,11 @@ def _evaluate_median_precision(
         if not cohort.ci_computable or cohort.ci_lower is None or cohort.ci_upper is None:
             assessed.append(cohort)
             continue
-        width = Decimal(cohort.ci_upper) - Decimal(cohort.ci_lower)
+        # Align the full fractional parts even when one bound is tiny.
+        # The default Decimal context can round an otherwise exact width.
+        with localcontext() as context:
+            context.prec = max(len(cohort.ci_upper), len(cohort.ci_lower)) + 1
+            width = Decimal(cohort.ci_upper) - Decimal(cohort.ci_lower)
         meaningful = width <= limit
         assessed.append(replace(cohort, ci_meaningful=meaningful))
         if not meaningful and cohort.name in policy.required_cohorts:

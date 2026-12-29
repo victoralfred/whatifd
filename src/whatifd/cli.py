@@ -81,6 +81,7 @@ from whatifd.statistical import (
     BOOTSTRAP_CI_LEVEL_DECIMAL,
     BOOTSTRAP_RESAMPLES,
     BOOTSTRAP_SEED,
+    decision_decimal,
 )
 
 # Default config-file path. Operators override via `--config`.
@@ -328,7 +329,6 @@ def _run_fork_pipeline(
     from whatifd.serialization import canonical_json_bytes
     from whatifd.types.manifest import EnvironmentFingerprint, RunManifest
     from whatifd.types.policy import DecisionPolicy, TrustFloor
-    from whatifd.types.primitives import DecimalString
     from whatifd.types.sensitive import UnredactedSensitiveError
     from whatifd.types.statistical import (
         BootstrapMethodDisclosure,
@@ -458,7 +458,7 @@ def _run_fork_pipeline(
         judge=judge,
         limitations=limitations,
         effect_size=EffectSizeDisclosure(
-            practical_delta=DecimalString(f"{cfg.decision.practical_delta_epsilon:.3f}"),
+            practical_delta=decision_decimal(cfg.decision.practical_delta_epsilon),
             practical_delta_source="policy",
             judge_noise_floor=None,
         ),

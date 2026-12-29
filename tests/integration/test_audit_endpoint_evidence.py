@@ -52,6 +52,12 @@ def test_max_ci_width_applies_to_the_reported_median_interval() -> None:
     assert any(f.code == "median_ci_too_wide" for f in report.decision_findings)
 
 
+def test_width_includes_a_small_negative_lower_bound() -> None:
+    report = _run_baseline([-1e-40, 0.01] * 50, policy=DecisionPolicy(max_ci_width=0.01))
+    assert report.verdict_state == "dont_ship"
+    assert not report.cohort_results[0].ci_meaningful
+
+
 def test_skipped_rows_cannot_make_a_biased_complete_case_sample_ship() -> None:
     report = _run_baseline([0.0] * 10, missing=10)
     assert report.verdict_state == "inconclusive"

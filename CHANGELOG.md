@@ -21,6 +21,7 @@ change is called out under `### Changed (BREAKING)`.
 
 ### Fixed
 
+- **W25** Preserve the computed median and bootstrap bounds through policy evaluation and evidence verification. A gain of 0.0504 now clears epsilon 0.05, and an interval of width 0.0104 exceeds a cap of 0.0101. Recreate older forensic bundles if their rounded results no longer reproduce.
 - **W24** The default stub scorer supplies no score. Previously it awarded every replay a +0.5 improvement. A populated `whatifd fork` run with `scorer.adapter: stub` now returns Inconclusive (exit 2). Use `whatifd demo ship` for examples or provide an explicit fixture callback to `StubScorer` in tests.
 - **W23** The Inspect AI adapter checks paired deltas before converting them to floats. Boolean labels and numeric strings now count as invalid scores. Replayed traces stay in the cohort denominator.
 - Parse Phoenix failure flags before cohort selection so string `"false"` and Boolean false keep the same baseline. Reject unknown flags and conflicting aliases before replay.

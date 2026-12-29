@@ -83,8 +83,8 @@ class CohortResult:
 
     Numeric fields in the determinism budget (`median_delta`, `ci_lower`,
     `ci_upper`) are typed `DecimalString` per cardinal rule #4. Float
-    arithmetic happens internally; emission via `format(value, '.3f')`
-    in `whatifd/serialization/decimal.py` (Phase 5) is platform-stable.
+    arithmetic happens internally. The wire values retain enough decimal
+    places to recover the median and both interval bounds without rounding.
 
     `floor_passed` is True iff `floor_failures` is empty.
 

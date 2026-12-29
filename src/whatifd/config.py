@@ -448,7 +448,7 @@ class DecisionConfig(BaseModel):
         None,
         ge=0.0,
         allow_inf_nan=False,
-        description="Maximum width of the reported descriptive median delta interval.",
+        description="Inclusive maximum width of the unrounded median delta interval.",
     )
     practical_delta_epsilon: float = Field(0.05, ge=0.0, allow_inf_nan=False)
 

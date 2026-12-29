@@ -69,8 +69,8 @@ from whatifd.statistical import (
     BOOTSTRAP_CI_LEVEL,
     BOOTSTRAP_RESAMPLES,
     BOOTSTRAP_SEED,
+    decision_decimal,
     paired_percentile_bootstrap,
-    to_decimal_string,
 )
 from whatifd.types.cohort import CIUnavailableReason, CohortResult
 from whatifd.types.failure import FailureRecord
@@ -702,9 +702,9 @@ def _cohort_result_from_bucket(
             ci_level=BOOTSTRAP_CI_LEVEL,
             seed=BOOTSTRAP_SEED,
         )
-        median = to_decimal_string(bootstrap_result.median)
-        ci_lower = to_decimal_string(bootstrap_result.ci_lower)
-        ci_upper = to_decimal_string(bootstrap_result.ci_upper)
+        median = decision_decimal(bootstrap_result.median)
+        ci_lower = decision_decimal(bootstrap_result.ci_lower)
+        ci_upper = decision_decimal(bootstrap_result.ci_upper)
         ci_computable = True
         ci_unavailable_reason = None
 

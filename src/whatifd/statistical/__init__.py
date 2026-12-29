@@ -24,25 +24,23 @@ or `whatifd.report.models_v01.ReportV01` MUST format the float to
 `DecimalString` at the boundary, e.g.:
 
 ```python
-from whatifd.statistical import paired_percentile_bootstrap, to_decimal_string
+from whatifd.statistical import paired_percentile_bootstrap, decision_decimal
 
 result = paired_percentile_bootstrap(deltas, seed=42)
-median = to_decimal_string(result.median)
-ci_lower = to_decimal_string(result.ci_lower)
-ci_upper = to_decimal_string(result.ci_upper)
+median = decision_decimal(result.median)
+ci_lower = decision_decimal(result.ci_lower)
+ci_upper = decision_decimal(result.ci_upper)
 ```
 
-`to_decimal_string` defaults to 3-decimal precision (the convergent
-display precision for v0.1/v0.2 cohort medians); callers needing
-different precision pass it explicitly. Phase E.2 wires this into
-`_cohort_result_from_bucket` directly.
+`decision_decimal` preserves the value used by policy. Use
+`to_decimal_string` for fixed-precision display only.
 """
 
 from whatifd.statistical.bootstrap import (
     BootstrapResult,
     paired_percentile_bootstrap,
 )
-from whatifd.statistical.wire_boundary import to_decimal_string
+from whatifd.statistical.wire_boundary import decision_decimal, to_decimal_string
 from whatifd.types.primitives import DecimalString
 
 # Phase E.2 statistical-layer constants. Single source of truth for
@@ -69,6 +67,7 @@ __all__ = [
     "BOOTSTRAP_RESAMPLES",
     "BOOTSTRAP_SEED",
     "BootstrapResult",
+    "decision_decimal",
     "paired_percentile_bootstrap",
     "to_decimal_string",
 ]

@@ -50,7 +50,12 @@ from whatifd.deadlines import Deadline, DeadlineExceededError, bind_deadline, ca
 from whatifd.decision.failure_codes import make_failure_record
 from whatifd.decision.finding_codes import make_decision_finding
 from whatifd.decision.floor import compute_cohort_floor_failures
-from whatifd.decision.guards.endpoint_evidence import SEVERE_DELTA, active_endpoints, endpoint_count
+from whatifd.decision.guards.endpoint_evidence import (
+    SEVERE_DELTA,
+    active_endpoints,
+    endpoint_count,
+    endpoint_labels,
+)
 from whatifd.decision.verdict import compute_verdict
 from whatifd.exec_runner import RunnerCleanupError
 from whatifd.execution import ExecutionControl, ExecutionStoppedError, collect_metrics
@@ -69,8 +74,8 @@ from whatifd.statistical import (
     BOOTSTRAP_CI_LEVEL,
     BOOTSTRAP_RESAMPLES,
     BOOTSTRAP_SEED,
+    decision_decimal,
     paired_percentile_bootstrap,
-    to_decimal_string,
 )
 from whatifd.types.cohort import CIUnavailableReason, CohortResult
 from whatifd.types.failure import FailureRecord
@@ -222,13 +227,12 @@ def _decision_methodology(
     runtime: RunManifest, methodology: MethodologyDisclosure
 ) -> MethodologyDisclosure:
     endpoints = active_endpoints(runtime.decision_policy, runtime.experiment_shape)
-    names = [f"{item.cohort}.{item.metric}.{item.direction}" for item in endpoints]
-    if any(item.cohort == "baseline" for item in endpoints):
-        names.append("baseline.severe_regression")
+    metrics = {item.metric for item in endpoints}
     epsilon = Decimal(str(runtime.decision_policy.practical_delta_epsilon))
     return replace(
         methodology,
-        primary_endpoints=tuple(names),
+        primary_metric=next(iter(metrics)) if len(metrics) == 1 else methodology.primary_metric,
+        primary_endpoints=endpoint_labels(endpoints),
         cohorts=tuple(dict.fromkeys(item.cohort for item in endpoints)),
         multiplicity=MultiplicityDisclosure(
             primary_endpoint_count=endpoint_count(endpoints),
@@ -702,9 +706,9 @@ def _cohort_result_from_bucket(
             ci_level=BOOTSTRAP_CI_LEVEL,
             seed=BOOTSTRAP_SEED,
         )
-        median = to_decimal_string(bootstrap_result.median)
-        ci_lower = to_decimal_string(bootstrap_result.ci_lower)
-        ci_upper = to_decimal_string(bootstrap_result.ci_upper)
+        median = decision_decimal(bootstrap_result.median)
+        ci_lower = decision_decimal(bootstrap_result.ci_lower)
+        ci_upper = decision_decimal(bootstrap_result.ci_upper)
         ci_computable = True
         ci_unavailable_reason = None
 

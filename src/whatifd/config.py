@@ -346,7 +346,7 @@ class ScorerConfig(BaseModel):
     The validator enforces this so misconfigured runs fail at
     startup with a named field, not at scorer-invocation time.
 
-    For `adapter="stub"`: only `cache_mode` matters; the other fields
+    For `adapter="stub"`: `metric_id` and `cache_mode` apply. The other fields
     are silently ignored if set (the validator does not reject them
     so that the same config block can be retargeted from stub→inspect_ai
     with one keystroke during development).
@@ -360,6 +360,11 @@ class ScorerConfig(BaseModel):
     error rather than at factory dispatch time. New adapters land
     here + a corresponding factory branch + a cascade-catalog entry."""
 
+    metric_id: str = Field(
+        default="paired_delta",
+        pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+        description="Public metric identifier used in methodology and release endpoint labels.",
+    )
     cache_mode: Literal["auto", "on", "off", "read_only", "refresh"] = "auto"
 
     # v0.2 inspect_ai fields. All optional at the schema level so
@@ -448,7 +453,7 @@ class DecisionConfig(BaseModel):
         None,
         ge=0.0,
         allow_inf_nan=False,
-        description="Maximum width of the reported descriptive median delta interval.",
+        description="Inclusive maximum width of the unrounded median delta interval.",
     )
     practical_delta_epsilon: float = Field(0.05, ge=0.0, allow_inf_nan=False)
 

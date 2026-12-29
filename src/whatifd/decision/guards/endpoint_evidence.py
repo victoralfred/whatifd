@@ -27,6 +27,15 @@ def active_endpoints(policy: DecisionPolicy, shape: ExperimentShape) -> tuple[Pr
     return policy.primary_endpoints
 
 
+def endpoint_labels(endpoints: Sequence[PrimaryEndpoint]) -> tuple[str, ...]:
+    """Name the active endpoints and the severe-loss check on the baseline metric."""
+    names = [f"{item.cohort}.{item.metric}.{item.direction}" for item in endpoints]
+    baseline = next((item for item in endpoints if item.cohort == "baseline"), None)
+    if baseline is not None:
+        names.append(f"baseline.{baseline.metric}.severe_regression")
+    return tuple(names)
+
+
 def endpoint_count(endpoints: Sequence[PrimaryEndpoint]) -> int:
     return len(endpoints) + int(any(endpoint.cohort == "baseline" for endpoint in endpoints))
 
@@ -103,7 +112,8 @@ def endpoint_evidence_findings(
         findings.extend(_rate_findings(cohort, rate, alpha, metric=endpoint.metric))
 
     baseline = by_name.get("baseline")
-    if "baseline" in endpoint_cohorts and baseline is not None:
+    baseline_endpoint = next((item for item in endpoints if item.cohort == "baseline"), None)
+    if baseline_endpoint is not None and baseline is not None:
         known = severe_counts.get("baseline")
         # Older aggregate callers may not have severe counts. Use an upper
         # estimate from classified outcomes so absent evidence cannot clear
@@ -119,7 +129,7 @@ def endpoint_evidence_findings(
                 baseline,
                 _Rate("severe regression", events, MAX_SEVERE_REGRESSION_RATIO),
                 alpha,
-                metric="paired delta",
+                metric=baseline_endpoint.metric,
                 conservative_count=known is None,
             )
         )

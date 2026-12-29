@@ -60,21 +60,15 @@ class PrimaryEndpoint:
     metric: str = "faithfulness"
 
 
-# Default v0.1 primary endpoints. Tuple is immutable, so safe as a
-# dataclass default. Per statistical-defaults.md, these are the
-# minimum endpoints that produce a credible Ship verdict.
-_DEFAULT_PRIMARY_ENDPOINTS: tuple[PrimaryEndpoint, ...] = (
-    PrimaryEndpoint(
-        cohort="failure",
-        direction="improvement_above_threshold",
-        metric="faithfulness",
-    ),
-    PrimaryEndpoint(
-        cohort="baseline",
-        direction="non_regression_below_threshold",
-        metric="faithfulness",
-    ),
-)
+def primary_endpoints_for_metric(metric: str) -> tuple[PrimaryEndpoint, ...]:
+    """Declare one paired metric for improvement and non-regression."""
+    return (
+        PrimaryEndpoint("failure", "improvement_above_threshold", metric),
+        PrimaryEndpoint("baseline", "non_regression_below_threshold", metric),
+    )
+
+
+_DEFAULT_PRIMARY_ENDPOINTS = primary_endpoints_for_metric("faithfulness")
 
 
 @dataclass(frozen=True, slots=True)

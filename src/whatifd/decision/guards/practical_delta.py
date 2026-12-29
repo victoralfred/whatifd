@@ -41,6 +41,7 @@ from collections.abc import Sequence
 
 from whatifd.decision.finding_codes import make_decision_finding
 from whatifd.serialization.decimal import FieldLabel, parse_decimal_string
+from whatifd.statistical import decision_decimal
 from whatifd.types.cohort import CohortResult
 from whatifd.types.finding import DecisionFinding
 from whatifd.types.policy import DecisionPolicy
@@ -71,16 +72,17 @@ def practical_delta_guard(
     if median_delta_float > threshold:
         return []
 
+    threshold_str = decision_decimal(threshold)
     return [
         make_decision_finding(
             "practical_delta_below_threshold",
             message=(
                 f"failure cohort median delta {median_delta_str} "
-                f"<= practical-delta threshold {threshold:.3f}"
+                f"<= practical-delta threshold {threshold_str}"
             ),
             details={
                 "median_delta": median_delta_str,
-                "threshold": format(threshold, ".3f"),
+                "threshold": threshold_str,
             },
         )
     ]

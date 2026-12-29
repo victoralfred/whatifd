@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sys
 import textwrap
 import types
@@ -349,6 +350,7 @@ def test_fork_rejects_invalid_paired_scores(
     exit_code, report = _fork_json(tmp_path, cfg_path)
     assert exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
     assert report["verdict_state"] == "inconclusive"
+    assert report["methodology"]["primary_metric"] == "paired_delta"
     assert report["methodology"]["judge"]["judge_model"] == "unavailable"
     (cohort,) = report["cohort_results"]
     assert cohort["selected"] == 100
@@ -523,6 +525,17 @@ def test_whatif_fork_e2e_print_paths_default_locations(
     assert Path(payload["report_json"]).is_file()
 
 
+def _forensic_reporting() -> dict:
+    return {
+        "profile": "forensic",
+        "forensic_acknowledgment": {
+            "accepted_by": "fixture",
+            "accepted_at": "2026-12-20T00:00:00Z",
+            "reason": "verify the audit bundle",
+        },
+    }
+
+
 def test_fork_reports_executed_judge_and_verifies_forensic_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -556,17 +569,11 @@ def test_fork_reports_executed_judge_and_verifies_forensic_evidence(
         "judge_model_id": "fixture-model",
         "judge_model_snapshot": "fixture-snapshot",
         "rubric_id": "fixture-rubric",
+        "metric_id": "order_exact_match",
         "rubric_text": "PRIVATE_RUBRIC_TEXT",
         "cache_mode": "on",
     }
-    cfg["reporting"] = {
-        "profile": "forensic",
-        "forensic_acknowledgment": {
-            "accepted_by": "fixture",
-            "accepted_at": "2026-12-20T00:00:00Z",
-            "reason": "verify the audit bundle",
-        },
-    }
+    cfg["reporting"] = _forensic_reporting()
     cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
     runner = CliRunner()
     result = runner.invoke(
@@ -591,7 +598,20 @@ def test_fork_reports_executed_judge_and_verifies_forensic_evidence(
     assert judge["scorer_cache_mode"] == report["cache_summary"]["mode"] == "off"
     assert any("scorer.cache_mode=on" in item for item in methodology["limitations"])
     assert methodology["cohorts"] == ["baseline"]
-    assert all(item.startswith("baseline.") for item in methodology["primary_endpoints"])
+    assert methodology["primary_metric"] == "order_exact_match"
+    assert methodology["primary_endpoints"] == [
+        "baseline.order_exact_match.non_regression_below_threshold",
+        "baseline.order_exact_match.severe_regression",
+    ]
+    assert {e["metric"] for e in report["decision_policy"]["primary_endpoints"]} == {
+        "order_exact_match"
+    }
+    rates = [f for f in report["decision_findings"] if f["code"] == "endpoint_rate_bound"]
+    assert len(rates) == 2
+    assert all(f["details"]["metric"] == "order_exact_match" for f in rates)
+    markdown = Path(paths["report_md"]).read_text()
+    assert "Primary metric: order_exact_match" in markdown
+    assert "faithfulness" not in markdown
     assert methodology["effect_size"]["practical_delta"] == "0.0509"
 
     manifest_path = directory / "manifest.json"
@@ -809,7 +829,9 @@ def test_whatif_fork_e2e_bad_runner_target_setup_failure(
     assert result.exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
 
 
-@pytest.mark.parametrize("incompatibility", ["snapshot", "tool_attributes", "policy", "key"])
+@pytest.mark.parametrize(
+    "incompatibility", ["snapshot", "tool_attributes", "policy", "metric", "key"]
+)
 def test_experimental_diff_checks_bundle_compatibility(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, incompatibility: str
 ) -> None:
@@ -865,6 +887,9 @@ def test_experimental_diff_checks_bundle_compatibility(
     elif incompatibility == "tool_attributes":
         snapshot(revision=2)
         reason = "Snapshot fingerprints differ"
+    elif incompatibility == "metric":
+        config["scorer"]["metric_id"] = "different_metric"
+        reason = "Scorer build or configuration differs"
     elif incompatibility == "policy":
         config["decision"]["practical_delta_epsilon"] = 0.1
         reason = "decision_policy"
@@ -1002,3 +1027,74 @@ def test_fork_excludes_scores_from_an_unrelated_trace(
     assert "unrelated-private-trace" not in json.dumps(report)
     assert "fixture-stale-model" not in json.dumps(report)
     assert "unrelated-private-trace" not in (tmp_path / "verdict.md").read_text()
+
+
+@pytest.mark.parametrize(
+    ("gain", "epsilon", "width", "limit", "expected"),
+    [
+        (math.nextafter(0.05, 0), 0.05, 0.0, 0.0, "dont_ship"),
+        (0.05, 0.05, 0.0, 0.0, "dont_ship"),
+        (math.nextafter(0.05, 1), 0.05, 0.0, 0.0, "ship"),
+        (0.0504, 0.05, 0.0104, 0.0101, "dont_ship"),
+        (0.0504, 0.0503, 0.0104, math.nextafter(0.0104, 0), "dont_ship"),
+        (0.0504, 0.0503, 0.0104, 0.0104, "ship"),
+        (0.0504, 0.0503, 0.0104, math.nextafter(0.0104, 1), "ship"),
+        (0.0504, 0.0504, 0.0, 0.0, "dont_ship"),
+        (1e-8, 1e-9, 0.0, 0.0, "ship"),
+    ],
+)
+def test_fork_retains_policy_precision_in_verified_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gain: float,
+    epsilon: float,
+    width: float,
+    limit: float,
+    expected: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    _patch_source(monkeypatch, baseline=100, failure=24)
+
+    def paired_delta(case):
+        if case.cohort == "failure":
+            return gain
+        return width if int(case.trace_id.split("-")[-1]) % 2 else 0.0
+
+    monkeypatch.setattr(
+        whatifd.adapters, "build_scorer", lambda _: StubScorer(score_fn=paired_delta)
+    )
+    path = _write_config(tmp_path)
+    config = yaml.safe_load(path.read_text())
+    config["selection"] = {"baseline_cohort": {"limit": 100}, "failure_cohort": {"limit": 24}}
+    config["decision"] = {"practical_delta_epsilon": epsilon, "max_ci_width": limit}
+    config["reporting"] = _forensic_reporting()
+    config["scorer"]["metric_id"] = "fixture_gain"
+    path.write_text(yaml.safe_dump(config))
+    runner = CliRunner()
+    result = runner.invoke(
+        app, ["fork", "--config", str(path), "--profile", "forensic", "--print-paths"]
+    )
+    assert result.exit_code == (0 if expected == "ship" else 1), result.output
+    paths = json.loads(result.stdout)
+    report = json.loads(Path(paths["report_json"]).read_bytes())
+    assert (Path(paths["bundle_dir"]) / "evidence.json").is_file()
+    assert report["methodology"]["primary_endpoints"] == [
+        "failure.fixture_gain.improvement_above_threshold",
+        "baseline.fixture_gain.non_regression_below_threshold",
+        "baseline.fixture_gain.severe_regression",
+    ]
+    assert report["verdict_state"] == expected
+    cohorts = {row["name"]: row for row in report["cohort_results"]}
+    failure = cohorts["failure"]
+    assert failure["improved_count"] == (24 if gain > epsilon else 0)
+    assert float(failure["median_delta"]) == gain
+    assert "e" not in failure["median_delta"]
+    assert float(cohorts["baseline"]["ci_upper"]) == width
+    assert cohorts["baseline"]["ci_meaningful"] is (width <= limit)
+    findings = {row["code"]: row["details"] for row in report["decision_findings"]}
+    code = "improvement_observed" if gain > epsilon else "practical_delta_below_threshold"
+    assert float(findings[code]["threshold"]) == epsilon
+    if width > limit:
+        assert float(findings["median_ci_too_wide"]["width"]) == width
+    verified = runner.invoke(app, ["verify-bundle", paths["bundle_dir"]])
+    assert verified.exit_code == 0, verified.output

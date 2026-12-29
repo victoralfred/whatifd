@@ -118,6 +118,10 @@ class TraceSourceError(ValueError):
             "returned an invalid Datadog span tree. Export one root and all linked spans "
             "with unique span IDs per trace."
         )
+        PHOENIX_TAGS = (
+            "returned ambiguous Phoenix tags. Supply one root per trace and consistent "
+            "lists of nonempty tag strings without surrounding whitespace."
+        )
         PHOENIX_FAILURE_FLAG = (
             "returned an invalid Phoenix tag.failed. Supply consistent true or false flags "
             "for each span."

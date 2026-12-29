@@ -1363,6 +1363,14 @@ The doctrine-bot review on PR #104 (post-merge) flagged this as a tracking gap: 
 
 > **Ordering convention:** entries are reverse-chronological — newest at the top, oldest at the bottom. New resolved cascades are PREPENDED to this section, not appended. Reasoning: a contributor scanning for "what shipped recently" or "what's the latest doctrine on X" gets the answer in the first few entries instead of paging to the end. The original v0.1 entries (PRs #26, #31, etc.) sit at the bottom because they were resolved earliest; the most recent v0.2 phases sit at the top.
 
+### Simulation W26 — selection tags and declared metric (resolved)
+
+Phoenix projects root tag aliases to the same selection metadata even for unusable traces. Invalid aliases stop selection before replay. Provider verdict tests cover matching losses, missing answers and conflicting tags. The CLI binds `scorer.metric_id` to policy and methodology, including the severe baseline endpoint. Bundle verification checks the labels against the active policy and accepts the legacy severe label only with its original finding. A metric change invalidates experimental comparison.
+
+### Simulation W25 — decision precision (resolved)
+
+Display rounding changed the practical-delta and interval-width gates. Retain the round-trip decimal values of the bootstrap median and interval bounds. Evaluate width using the retained decimal endpoints. The CLI regression test verifies the bundle at equality and at adjacent floating-point values on either side of the thresholds.
+
 ### Simulation W24 — synthetic scoring (resolved)
 
 A default +0.5 made every replay look better. Even zero would count as evidence for a regression check. The default `StubScorer` now supplies no score, so only explicit fixtures can produce demo deltas. `test_populated_source_with_stub_scorer_cannot_pass` drives the GitHub Action fork step with a populated Phoenix source and checks the verified Inconclusive report.

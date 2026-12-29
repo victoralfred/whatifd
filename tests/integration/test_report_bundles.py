@@ -1,5 +1,7 @@
 """Verify publication is all-or-failed and preserves existing report artifacts."""
 
+import hashlib
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -129,3 +131,36 @@ def test_successive_runs_publish_distinct_valid_bundles(tmp_path, monkeypatch, p
     second.report_md.write_text("changed")
     with pytest.raises(bundles.BundleError, match="digest"):
         bundles.verify_bundle(second.directory)
+
+
+def test_old_severe_label_verifies_only_with_matching_findings(tmp_path, monkeypatch, publish):
+    monkeypatch.chdir(tmp_path)
+    bundle = publish()
+    manifest_path = bundle.directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    report = json.loads(bundle.report_json.read_bytes())
+
+    def republish():
+        data = json.dumps(report).encode()
+        bundle.report_json.write_bytes(data)
+        manifest["sha256"]["report.json"] = hashlib.sha256(data).hexdigest()
+        manifest_path.write_text(json.dumps(manifest))
+
+    severe = next(
+        f["details"]
+        for f in report["decision_findings"]
+        if f["details"].get("endpoint") == "severe regression"
+    )
+    severe["metric"] = "paired delta"
+    republish()
+    with pytest.raises(bundles.BundleError, match="do not reproduce"):
+        bundles.verify_bundle(bundle.directory)
+
+    report["methodology"]["primary_endpoints"][-1] = "baseline.severe_regression"
+    republish()
+    assert bundles.verify_bundle(bundle.directory).verdict == "ship"
+
+    severe["events"] += 1
+    republish()
+    with pytest.raises(bundles.BundleError, match="do not reproduce"):
+        bundles.verify_bundle(bundle.directory)

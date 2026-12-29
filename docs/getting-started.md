@@ -65,6 +65,23 @@ selection:
 
 Programmatic callers can supply `selection=SelectionConfig(...)`. With `selection` omitted, the incoming iterator supplies the eligible cohorts. Identity and cluster checks still apply.
 
+### Source tag mappings
+
+| Source | Where `tag:retail` looks |
+| --- | --- |
+| Phoenix | Root span `tags`, the `attributes.tags` column, or `tags` inside the root's `attributes` mapping |
+| Datadog | Root span `tags` list |
+| Langfuse | Trace tags projected into `metadata["tags"]` |
+| Programmatic | A list or tuple of strings in `RawTrace.metadata["tags"]` |
+
+For Phoenix, use a list or tuple of nonempty strings without surrounding whitespace. Order and duplicates do not matter. Child tags do not select a trace. A tagged root with missing replay content still counts toward missing outcomes. Malformed or conflicting tags stop the snapshot. See the [Phoenix mapping](../packages/whatifd-phoenix/README.md#selection-tags).
+
+### Name the paired metric
+
+Set `scorer.metric_id` to a public identifier such as `order_exact_match` when the callback compares candidate and original order answers against the expected answer. Use an ASCII letter followed by up to 63 letters, digits, underscores or hyphens. The identifier appears in the methodology, decision policy and endpoint labels, including the severe regression check. A metric change makes runs incompatible for experimental comparison.
+
+If omitted, the CLI reports `paired_delta`. The label describes the score you declare and does not validate the callback. Keep secrets, customer details and rubric text out of the identifier. The CLI scorer cache remains off, including when `scorer.cache_mode` requests caching.
+
 ## Running a PR evaluation
 
 Keep the evaluation harness, provider configuration, and publication workflow on a protected base branch. Build the candidate image in a separate credential-free job or release process. The isolated example accepts a reviewed PR revision and an immutable worker image. Select the image that was built for that revision when dispatching the workflow. The evaluation job connects to trace and score providers. A separate job verifies the current PR head and publishes only the verdict.
@@ -110,7 +127,7 @@ whatifd stops scheduling work in that run and discards late results. Use the
 
 The decision uses one-sided [exact binomial bounds](https://www.itl.nist.gov/div898/software/dataplot/refman2/auxillar/exacbino.htm) with a 5% family-wise error budget split across declared endpoints. The upper bound on the baseline regression rate must meet `decision.max_baseline_regression_ratio`. For failure-rescue runs, the lower bound on the improvement rate must meet `decision.min_failure_improvement_ratio`. A separate baseline endpoint caps severe regressions at 5%, where a severe regression is a paired delta of −0.50 or lower. These rates assume representative, independent paired traces.
 
-An otherwise passing run becomes Inconclusive when its endpoint bounds miss policy. With the default tolerances and zero baseline losses or missing scores, the severe endpoint needs at least 72 baseline pairs for `regression_check` or 80 for `failure_rescue`. Those are best-case minimums. Set the baseline selection cap accordingly. The bootstrapped median interval is descriptive, and `decision.max_ci_width` optionally limits its reported width.
+An otherwise passing run becomes Inconclusive when its endpoint bounds miss policy. With the default tolerances and zero baseline losses or missing scores, the severe endpoint needs at least 72 baseline pairs for `regression_check` or 80 for `failure_rescue`. Those are best-case minimums. Set the baseline selection cap accordingly. The bootstrapped median interval is descriptive. Its endpoints and the median retain enough decimal places to recover the computed values. A failure-cohort median must strictly exceed `decision.practical_delta_epsilon`. For example, 0.0504 clears 0.05. If you set `decision.max_ci_width`, the difference between the retained bounds may equal the cap. A width of 0.0104 exceeds a cap of 0.0101.
 
 Each selected trace contributes to the denominator. A missing baseline outcome is treated as a loss in both baseline bounds, and a missing failure-cohort outcome contributes no improvement. More than 10% missing or unclassified outcomes in an endpoint cohort makes the run Inconclusive. Reports give the worst-case rates, replay and score counts, and links to the failures responsible for missing observations.
 

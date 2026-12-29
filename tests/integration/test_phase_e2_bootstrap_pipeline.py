@@ -27,7 +27,6 @@ from whatifd.statistical import (
     BOOTSTRAP_RESAMPLES,
     BOOTSTRAP_SEED,
     paired_percentile_bootstrap,
-    to_decimal_string,
 )
 from whatifd.types.policy import DecisionPolicy, TrustFloor
 
@@ -60,13 +59,12 @@ class TestPipelineCallsBootstrap:
 
         result = _cohort_result_from_bucket(bucket, policy=policy, floor=floor)
 
-        # The pipeline crossed the wire boundary via to_decimal_string,
-        # so the assertions are on the formatted string surface.
+        # Each retained decimal must recover the corresponding bootstrap value.
         assert result.ci_computable is True
         assert result.ci_unavailable_reason is None
-        assert result.median_delta == to_decimal_string(expected.median)
-        assert result.ci_lower == to_decimal_string(expected.ci_lower)
-        assert result.ci_upper == to_decimal_string(expected.ci_upper)
+        assert result.median_delta is not None and float(result.median_delta) == expected.median
+        assert result.ci_lower is not None and float(result.ci_lower) == expected.ci_lower
+        assert result.ci_upper is not None and float(result.ci_upper) == expected.ci_upper
 
 
 class TestSampleTooSmallBranch:

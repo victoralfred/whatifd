@@ -8,7 +8,7 @@ import shutil
 import stat
 from collections import Counter
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import mkdtemp
 from typing import TYPE_CHECKING, Annotated, Literal
@@ -315,6 +315,7 @@ def verify_bundle(directory: Path) -> BundleManifest:
 
 
 def _verify_evidence(report: RawReport, evidence: EvidenceFile) -> None:
+    from whatifd.decision.guards.endpoint_evidence import active_endpoints, endpoint_labels
     from whatifd.pipeline import decide_from_observations
     from whatifd.report.projection import _flatten_verdict
 
@@ -332,6 +333,27 @@ def _verify_evidence(report: RawReport, evidence: EvidenceFile) -> None:
     verdict, cohorts, findings = _flatten_verdict(
         decide_from_observations(evidence.observations, floor, policy, shape)
     )
+    endpoints = active_endpoints(policy, shape)
+    labels = endpoint_labels(endpoints)
+    published = tuple(report["methodology"]["primary_endpoints"])
+    metrics = {e.metric for e in endpoints}
+    if len(metrics) == 1 and report["methodology"]["primary_metric"] not in metrics:
+        raise BundleError("The reported metric does not match the decision policy.")
+    if published != labels:
+        # Older fork reports called the severe endpoint "paired delta".
+        # Reproduce only that label, keeping every numeric comparison intact.
+        if not (
+            labels
+            and labels[-1].endswith(".severe_regression")
+            and published == (*labels[:-1], "baseline.severe_regression")
+        ):
+            raise BundleError("The reported endpoints do not match the decision policy.")
+        findings = [
+            replace(f, details={**f.details, "metric": "paired delta"})
+            if f.details.get("endpoint") == "severe regression"
+            else f
+            for f in findings
+        ]
     encoder = WhatifJSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     presentation_codes = {
         "cohort_selection_applied",

@@ -81,6 +81,7 @@ from whatifd.statistical import (
     BOOTSTRAP_CI_LEVEL_DECIMAL,
     BOOTSTRAP_RESAMPLES,
     BOOTSTRAP_SEED,
+    decision_decimal,
 )
 
 # Default config-file path. Operators override via `--config`.
@@ -233,7 +234,7 @@ def demo(
             "target": {"runner": "python:whatifd.demo:replay"},
             "selection": {"baseline_cohort": {"limit": 80}},
             "change": {"system_prompt": scenario.value},
-            "scorer": {"adapter": "stub"},
+            "scorer": {"adapter": "stub", "metric_id": "exact_match"},
             "experiment_shape": "regression_check",
             "decision": {},
             "reporting": {},
@@ -327,8 +328,7 @@ def _run_fork_pipeline(
     from whatifd.runner_loader import RunnerLoadError, load_runner
     from whatifd.serialization import canonical_json_bytes
     from whatifd.types.manifest import EnvironmentFingerprint, RunManifest
-    from whatifd.types.policy import DecisionPolicy, TrustFloor
-    from whatifd.types.primitives import DecimalString
+    from whatifd.types.policy import DecisionPolicy, TrustFloor, primary_endpoints_for_metric
     from whatifd.types.sensitive import UnredactedSensitiveError
     from whatifd.types.statistical import (
         BootstrapMethodDisclosure,
@@ -423,6 +423,7 @@ def _run_fork_pipeline(
     # cohort aggregation + verdict.
     floor = TrustFloor()  # v0.1: floor defaults; v0.2 may pull from cfg
     policy = DecisionPolicy(
+        primary_endpoints=primary_endpoints_for_metric(cfg.scorer.metric_id),
         require_baseline=cfg.decision.require_baseline,
         max_baseline_regression_ratio=cfg.decision.max_baseline_regression_ratio,
         min_failure_improvement_ratio=cfg.decision.min_failure_improvement_ratio,
@@ -435,8 +436,8 @@ def _run_fork_pipeline(
         limitations += ("Offline demonstration using synthetic traces and exact-match scoring.",)
     methodology = MethodologyDisclosure(
         unit_of_analysis="paired_trace_delta",
-        primary_metric="faithfulness",
-        primary_endpoints=("failure.faithfulness", "baseline.faithfulness"),
+        primary_metric=cfg.scorer.metric_id,
+        primary_endpoints=(),  # The pipeline expands the active policy for this experiment shape.
         cohorts=("failure", "baseline"),
         bootstrap=BootstrapMethodDisclosure(
             method="paired_percentile_bootstrap",
@@ -458,7 +459,7 @@ def _run_fork_pipeline(
         judge=judge,
         limitations=limitations,
         effect_size=EffectSizeDisclosure(
-            practical_delta=DecimalString(f"{cfg.decision.practical_delta_epsilon:.3f}"),
+            practical_delta=decision_decimal(cfg.decision.practical_delta_epsilon),
             practical_delta_source="policy",
             judge_noise_floor=None,
         ),

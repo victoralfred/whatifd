@@ -6,7 +6,7 @@ import hashlib
 import random
 from collections.abc import Callable, Generator, Iterator
 
-from whatifd.adapters.protocols import RawTrace
+from whatifd.adapters.protocols import RawTrace, TraceSkipReason
 from whatifd.config import SelectionConfig
 from whatifd.deadlines import remaining_seconds
 from whatifd.decision.finding_codes import make_decision_finding
@@ -163,6 +163,20 @@ def select_traces(
             seen[trace.trace_id] = signature
             cohort = trace.cohort
             spec = configs.get(cohort)
+            # A missing root makes tag membership unknown for root-based
+            # adapters. Unfiltered runs still account for the unusable trace.
+            if (
+                spec is not None
+                and spec.filter is not None
+                and trace.skip_reason
+                in (TraceSkipReason.ROOT_MISSING, TraceSkipReason.ROOT_AMBIGUOUS)
+                and "tags" not in trace.metadata
+            ):
+                raise SelectionError(
+                    "trace_identity_invalid",
+                    "Cannot determine tag membership. Supply a unique root span for each trace.",
+                    {"row": scanned, "reason": "root_tags_unavailable"},
+                )
             if config is not None and (spec is None or not _matches_filter(trace, spec.filter)):
                 continue
             matches[cohort] = matches.get(cohort, 0) + 1

@@ -263,3 +263,45 @@ def test_unusable_span_keeps_normalized_failure_flag():
     [trace] = PhoenixTraceSource(lambda: [row], _classify).iter_traces()
     assert trace.cohort == "failure"
     assert trace.skip_reason == TraceSkipReason.SPAN_CONTENT_INVALID
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        {"tags": ["retail"]},
+        {"attributes.tags": ("retail",)},
+        {"attributes": {"tags": ["retail"]}},
+        {"tags": ["retail"], "attributes.tags": ["retail", "retail"]},
+    ],
+)
+def test_root_tag_aliases_reach_selection_metadata(attributes):
+    root = {**_FRAME_ROOT, **attributes}
+    child = {**_FRAME_TOOL, "attributes.tags": ["child-only"]}
+    [trace] = PhoenixTraceSource(lambda: [child, root], _classify).iter_traces()
+    assert trace.metadata["tags"] == ["retail"]
+    assert trace.skip_reason is None
+
+
+@pytest.mark.parametrize("placeholder", [float("nan"), None])
+def test_placeholder_tags_are_absent(placeholder):
+    root = {**_FRAME_ROOT, "attributes.tags": placeholder}
+    [trace] = PhoenixTraceSource(lambda: [root], _classify).iter_traces()
+    assert "tags" not in trace.metadata
+
+
+@pytest.mark.parametrize("value", [object(), None])
+def test_unusable_root_retains_tags(value):
+    root = {**_FRAME_ROOT, "attributes.tags": ["retail"], "attributes.output.value": value}
+    [trace] = PhoenixTraceSource(lambda: [root], _classify).iter_traces()
+    assert trace.skip_reason is not None
+    assert trace.metadata == {"tags": ["retail"]}
+
+
+@pytest.mark.parametrize("tags", ["retail", ["retail", 7], ["  "], {"retail": True}])
+def test_malformed_tags_cannot_match_or_silently_exclude_rows(tags):
+    from whatifd.adapters.protocols import TraceSourceError
+
+    root = _nested({**_FRAME_ROOT, "attributes.tags": tags})
+    with pytest.raises(TraceSourceError) as error:
+        next(PhoenixTraceSource(lambda: [root], _classify).iter_traces())
+    assert error.value.reason == TraceSourceError.Reason.PHOENIX_TAGS

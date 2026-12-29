@@ -60,9 +60,25 @@ Input and output values are normalized to `input.value` and `output.value` and w
 
 The adapter normalizes `tag.failed` in flat records and nested attributes, including the `attributes.tag.failed` DataFrame column. It accepts booleans and the strings `"true"` and `"false"` regardless of case or surrounding whitespace. Missing, null and floating-point NaN placeholders supply no flag. Numbers, other strings and contradictory aliases on one span invalidate the snapshot before replay. The default CLI classifier assigns a trace to the failure cohort if any span explicitly reports true.
 
-For conflicting or unencodable span records, the classifier receives only the span’s identity and kind, a wrapped session ID when present, and explicit boolean failure flags.
+For conflicting or unencodable span records, the classifier receives only the span’s identity and kind, a wrapped session ID when present, normalized tags and explicit boolean failure flags.
 
 See the [Phoenix client spans reference](https://arize-phoenix.readthedocs.io/projects/client/api/spans.html) for query parameters. The regression fixtures cover both exported shapes and exercise the DataFrame response with the optional Phoenix SDK.
+
+## Selection tags
+
+The CLI filter `tag:retail` matches the exact, case-sensitive label `retail` on the root span. Each of these records supplies the same selection metadata.
+
+```json
+[
+  {"tags": ["retail"]},
+  {"attributes.tags": ["retail"]},
+  {"attributes": {"tags": ["retail"]}}
+]
+```
+
+The adapter accepts lists and tuples of nonempty strings without surrounding whitespace. It sorts and deduplicates the labels as `RawTrace.metadata["tags"]`. An empty list, an absent value, null or a floating-point NaN supplies no tags. Only the root determines selection. Child tags cannot add the trace to a cohort, and `tag.failed` controls cohort classification separately.
+
+Malformed tag collections or conflicting aliases make the snapshot Inconclusive. A tag filter also requires an identifiable root. Unfiltered runs retain missing or ambiguous roots as unusable traces. When a unique root lacks replayable content, its tags still count for selection and missing-outcome accounting.
 
 ## License
 

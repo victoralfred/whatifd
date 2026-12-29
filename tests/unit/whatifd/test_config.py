@@ -554,6 +554,15 @@ class TestInspectAiScorerConfig:
         assert cfg.scorer.score_fn == "python:my_pkg.scorers:faithfulness"
         assert cfg.scorer.judge_provider == "anthropic"
 
+    @pytest.mark.parametrize(
+        "value", ["", " ", "name.label", "a" * 65, "x\n# header", "<html>", 123]
+    )
+    def test_metric_id_must_be_a_bounded_identifier(self, value) -> None:
+        data = self._inspect_ai_config_dict()
+        data["scorer"]["metric_id"] = value
+        with pytest.raises(ValueError, match="metric_id"):
+            WhatifConfig(**data)
+
     def test_scoring_parameters_round_trip_mixed_json_primitives(self) -> None:
         # Pin: every JsonPrimitive variant survives the Pydantic
         # boundary unchanged. A future regression that silently

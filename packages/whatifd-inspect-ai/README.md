@@ -14,6 +14,8 @@ Pulls `whatifd` and `inspect-ai>=0.3.216,<0.4` (industry-standard library pinnin
 
 When using this adapter with `whatifd fork`, return a `Score` whose `value` is the candidate-minus-original delta on a common `[0, 1]` rubric. Return a finite `int` or `float` in `[-1, 1]`. Booleans and numeric strings count as invalid scores. Use both outputs to compute the delta.
 
+In the CLI config, set `scorer.metric_id` to a public identifier such as `order_exact_match` to label the methodology and endpoints. The default `paired_delta` makes no claim about what the callback measures. `rubric_id` identifies the rubric separately.
+
 ```python
 from inspect_ai.scorer import Score, Target
 from inspect_ai.solver import TaskState

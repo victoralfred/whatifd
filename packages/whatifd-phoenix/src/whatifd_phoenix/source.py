@@ -60,6 +60,7 @@ _NORMALIZED_ATTRIBUTES = PII_ATTRIBUTE_KEYS | {
     _ATTR_OUTPUT,
     _ATTR_SPAN_KIND,
     _ATTR_TOOL_NAME,
+    "tags",
     "input.mime_type",
     "output.mime_type",
     "tool_call.id",
@@ -81,14 +82,28 @@ def _missing(value: object) -> bool:
 
 
 def _unusable_span_classification_fields(span: Mapping[str, object]) -> dict[str, object]:
-    """Keep grouping and explicit cohort flags when a span's content is malformed."""
+    """Keep grouping, tags and explicit cohort flags when a span's content is malformed."""
     fields: dict[str, object] = {
         key: value for key in _UNUSABLE_SPAN_IDENTITY if isinstance(value := span.get(key), str)
     }
+    if "tags" in span:
+        fields["tags"] = span["tags"]
     for key in _FAILURE_FLAGS:
         if isinstance(flag := span.get(key), bool):
             fields[key] = flag
     return wrap_pii_attributes(fields)
+
+
+def _tags(value: object) -> list[str]:
+    """Selection uses set membership. Compare aliases independently of order."""
+    if not isinstance(value, (list, tuple)):
+        raise TraceSourceError(TraceSourceError.Reason.PHOENIX_TAGS)
+    labels: set[str] = set()
+    for label in value:
+        if not isinstance(label, str) or not label or label != label.strip():
+            raise TraceSourceError(TraceSourceError.Reason.PHOENIX_TAGS)
+        labels.add(label)
+    return sorted(labels)
 
 
 def _failure_flag(value: object) -> bool:
@@ -112,6 +127,10 @@ def _normalize_span(record: Mapping[str, object]) -> tuple[dict[str, object], bo
             return
         # Parse before alias comparison (0 == False in Python) and before
         # reducing malformed rows to their safe classification fields.
+        if key == "tags":
+            value = _tags(value)
+            if key in span and span[key] != value:
+                raise TraceSourceError(TraceSourceError.Reason.PHOENIX_TAGS)
         if key in _FAILURE_FLAGS:
             value = _failure_flag(value)
             if any(alias in span and span[alias] != value for alias in _FAILURE_FLAGS):
@@ -389,6 +408,7 @@ class PhoenixTraceSource:
             user_message=Sensitive("", classification="user_content"),
             original_response=Sensitive("", classification="user_content"),
             skip_reason=reason,
+            metadata={"tags": root["tags"]} if root and "tags" in root else {},
             cluster_key=session_id if isinstance(session_id, str) else None,
         )
 
@@ -400,14 +420,12 @@ class PhoenixTraceSource:
         skip_reason: TraceSkipReason | None = None,
     ) -> RawTrace:
         roots = [span for span in spans if span.get(_ATTR_PARENT_ID) in (None, "")]
-        if skip_reason is not None:
-            return self._skipped(
-                trace_id, spans, skip_reason, roots[0] if len(roots) == 1 else None
-            )
         if len(roots) != 1:
             reason = TraceSkipReason.ROOT_AMBIGUOUS if roots else TraceSkipReason.ROOT_MISSING
             return self._skipped(trace_id, spans, reason)
         [root] = roots
+        if skip_reason is not None:
+            return self._skipped(trace_id, spans, skip_reason, root)
         if not _validate_tree(spans, root):
             return self._skipped(trace_id, spans, TraceSkipReason.SPAN_TREE_INVALID, root)
         captured_input, captured_output = read_captured_io(root)

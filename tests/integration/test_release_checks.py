@@ -82,6 +82,7 @@ def test_offline_demo_emits_a_verified_synthetic_bundle(
     assert result.stderr.startswith("whatifd: offline demonstration")
     report = json.loads(Path(paths["report_json"]).read_text(encoding="utf-8"))
     assert report["runtime"]["source"] == "offline-demo"
+    assert report["methodology"]["primary_metric"] == "exact_match"
     assert report["runtime"]["experiment_id"] == "whatifd-offline-demo"
     assert report["cohort_results"][0]["selected"] == (3 if exit_code == 2 else 80)
     verified = runner.invoke(app, ["verify-bundle", paths["bundle_dir"]])

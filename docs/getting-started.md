@@ -65,6 +65,23 @@ selection:
 
 Programmatic callers can supply `selection=SelectionConfig(...)`. With `selection` omitted, the incoming iterator supplies the eligible cohorts. Identity and cluster checks still apply.
 
+### Source tag mappings
+
+| Source | Where `tag:retail` looks |
+| --- | --- |
+| Phoenix | Root span `tags`, the `attributes.tags` column, or `tags` inside the root's `attributes` mapping |
+| Datadog | Root span `tags` list |
+| Langfuse | Trace tags projected into `metadata["tags"]` |
+| Programmatic | A list or tuple of strings in `RawTrace.metadata["tags"]` |
+
+For Phoenix, use a list or tuple of nonempty strings without surrounding whitespace. Order and duplicates do not matter. Child tags do not select a trace. A tagged root with missing replay content still counts toward missing outcomes. Malformed or conflicting tags stop the snapshot. See the [Phoenix mapping](../packages/whatifd-phoenix/README.md#selection-tags).
+
+### Name the paired metric
+
+Set `scorer.metric_id` to a public identifier such as `order_exact_match` when the callback compares candidate and original order answers against the expected answer. Use an ASCII letter followed by up to 63 letters, digits, underscores or hyphens. The identifier appears in the methodology, decision policy and endpoint labels, including the severe regression check. A metric change makes runs incompatible for experimental comparison.
+
+If omitted, the CLI reports `paired_delta`. The label describes the score you declare and does not validate the callback. Keep secrets, customer details and rubric text out of the identifier. The CLI scorer cache remains off, including when `scorer.cache_mode` requests caching.
+
 ## Running a PR evaluation
 
 Keep the evaluation harness, provider configuration, and publication workflow on a protected base branch. Build the candidate image in a separate credential-free job or release process. The isolated example accepts a reviewed PR revision and an immutable worker image. Select the image that was built for that revision when dispatching the workflow. The evaluation job connects to trace and score providers. A separate job verifies the current PR head and publishes only the verdict.

@@ -4,9 +4,9 @@
 Everything else in `whatifd/types/` builds on these.
 
 `DecimalString` is a `NewType` over `str` that represents a numeric value
-already serialized to a fixed-precision decimal string. Float arithmetic
-happens internally; emission of values that cross the determinism boundary
-uses `format(value, '.3f')` which is platform-stable. Cardinal rule #4
+serialized as a decimal string. Float arithmetic happens internally.
+Policy inputs retain their round-trip decimal values. Presentation fields
+can use fixed precision. Cardinal rule #4
 (determinism opt-in per field) is enforced at the type level: any field
 in the determinism budget that carries a number is typed `DecimalString`,
 not `float` — that way, the type checker catches an accidental float

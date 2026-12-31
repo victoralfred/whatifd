@@ -198,7 +198,8 @@ def test_original_tool_spans_threaded_into_score_case() -> None:
         trace_input: TraceInput, config: ReplayConfig, tool_cache: ToolCache
     ) -> ReplayOutput:
         assert tool_cache.lookup("search", {}) == "the tool result"
-        return _sync_runner(trace_input, config, tool_cache)
+        # Equal response text alone must not erase a tool-aware score.
+        return ReplayOutput(text="orig")
 
     delta_fn = build_delta_fn(
         loaded_runner=_loaded(consume_search, "sync"),
@@ -206,7 +207,7 @@ def test_original_tool_spans_threaded_into_score_case() -> None:
         change=_change(),
         replay_timeout_seconds=10.0,
     )
-    delta_fn(rt)
+    assert delta_fn(rt) == 0.5
 
     assert scorer.last_case is not None
     original_spans = scorer.last_case.original_output.tool_spans
@@ -383,3 +384,37 @@ def test_closure_docstring_carries_runner_reference() -> None:
     )
     assert "python:my.module:run" in (delta_fn.__doc__ or "")
     assert "kind=sync" in (delta_fn.__doc__ or "")
+
+
+@pytest.mark.parametrize("delta", [1.0, -1.0, 0.0001, -0.0001])
+def test_identical_text_only_rejects_nonzero_delta(delta):
+    from whatifd.replay.closure_errors import _ScorerStructuralError
+
+    fn = build_delta_fn(
+        loaded_runner=_loaded(lambda *_: ReplayOutput(text="orig response"), "sync"),
+        scorer=_ScoringScorer(score=delta),
+        change=_change(),
+        replay_timeout_seconds=10.0,
+    )
+    with pytest.raises(_ScorerStructuralError) as error:
+        fn(_raw())
+    assert error.value.reason == "identical_output_delta"
+
+
+@pytest.mark.parametrize(
+    ("response", "delta"),
+    [
+        (ReplayOutput(text="orig response"), 0.0),
+        (ReplayOutput(text="orig response", metadata={"latency_ms": 150}), 0.6),
+        (ReplayOutput(text="orig response", cost=3), -0.2),
+        (ReplayOutput(text="orig response "), 0.25),
+    ],
+)
+def test_equal_text_can_tie_or_carry_other_scorable_evidence(response, delta):
+    fn = build_delta_fn(
+        loaded_runner=_loaded(lambda *_: response, "sync"),
+        scorer=_ScoringScorer(score=delta),
+        change=_change(),
+        replay_timeout_seconds=10.0,
+    )
+    assert fn(_raw()) == delta

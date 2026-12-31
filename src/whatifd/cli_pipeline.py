@@ -252,6 +252,15 @@ def build_delta_fn(
             original_output=TraceOutput(text=original_response, tool_spans=list(rt.tool_spans)),
             replayed_output=replayed_output,
         )
+        # ScoreCase is mutable. Check the original evidence before invoking
+        # the callback. Tools and auxiliary fields can distinguish equal text.
+        identical_text_only = (
+            original_response == replayed_output.text
+            and not rt.tool_spans
+            and not replayed_output.tool_spans
+            and not replayed_output.metadata
+            and not replayed_output.model_extra
+        )
         score_deadline = stage_deadline("score", score_timeout_seconds)
         try:
             with admitted("score", score_deadline):
@@ -282,6 +291,11 @@ def build_delta_fn(
                     else "Expected a finite paired score delta in [-1, 1]."
                 ),
                 rationale_classification=judge.rationale.classification,
+            )
+        if identical_text_only and delta != 0:
+            raise _ScorerStructuralError(
+                message="Identical text-only outputs require a zero paired delta.",
+                reason="identical_output_delta",
             )
         if judge_observations is not None:
             judge_observations.record(judge)

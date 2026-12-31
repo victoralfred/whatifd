@@ -22,6 +22,14 @@ Format per entry:
 
 ## Open cascades (must resolve before schema freeze)
 
+### Simulation W28 — order bias within a session
+
+First-eligible selection can hide every later regression. Supersede W05's within-group rule with the minimum seeded trace-ID rank in each eligible cohort and session. The cohort cap still operates on units in order of first appearance. Use a separate deterministic rank so extra turns cannot change reservoir draws. Keep one selected payload per retained unit and replay in source order. Report the sampling scope and version the CLI selection fingerprint. These observations describe sampled turns, without guaranteeing a whole-session outcome.
+
+### Simulation W27 — nonzero deltas on identical text-only pairs
+
+A candidate-only scorer can turn unchanged responses into gains. At the fork boundary, capture whether the paired text is identical before the callback runs. Require zero for such pairs when there is no other output evidence. Reject either sign as a score failure before judge provenance and aggregation, preserving the successful replay and the missing-outcome denominator. The CLI comparison fingerprint distinguishes this validation rule. Tool spans, metadata and extension fields can legitimately affect scoring. Custom programmatic delta functions supply no comparable pair to the core. Scorer validity and calibration remain unmeasured.
+
 ### Simulation W21 — Datadog root integrity
 
 The first workflow or agent in an export can be a child. Resolve a unique parentless span and validate per-trace span IDs and connectivity before projecting replay inputs. Unattributable spans and ambiguous trees stop the snapshot before replay. A valid tree with missing root text retains its cohort, tags and session for selection and missing-outcome accounting. This supersedes the earlier span-kind fallback.
@@ -84,7 +92,7 @@ String truthiness moved baseline losses into the failure cohort and excluded the
 
 ### Audit W05/W06 — independent units and ordered replay
 
-**Selection** Treat provider trace IDs as scoped to a single source snapshot. Remove duplicate replay payloads before cohort caps and reject conflicting identities. Where group IDs are present, keep the first eligible trace per cohort and group. The resulting evidence applies to representatives of independent groups. Require full group coverage for mixed snapshots and when explicitly configured.
+**Selection** Treat provider trace IDs as scoped to a single source snapshot. Remove duplicate replay payloads before cohort caps and reject conflicting identities. Where group IDs are present, keep one eligible trace per cohort and group (see W28 for the updated rule). The resulting evidence applies to representatives of independent groups. Require full group coverage for mixed snapshots and when explicitly configured.
 
 **Replay** Retain ordered invocations, their provider IDs and explicit output encodings. Each strict broker lookup consumes one invocation. Both replay kernels check for previously rejected lookups and unused required calls before accepting output. A recorded null is a successful broker hit.
 

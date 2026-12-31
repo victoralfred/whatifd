@@ -332,6 +332,7 @@ def _run_pipeline(
         return select_traces(
             trace_source.iter_traces(),
             selection,
+            default_seed=runtime.selection_seed,
             observe_source=evidence.observe_source if evidence is not None else None,
         )
 
@@ -401,13 +402,13 @@ def _run_pipeline(
     verdict = replace(
         verdict, findings=[*verdict.findings, *selection_findings, *accounting, fidelity]
     )
-    clustered = any(trace.cluster_key for trace in raw_traces)
+    clustered = any((trace.cluster_key or "").strip() for trace in raw_traces)
     bootstrap = replace(
         methodology.bootstrap,
         cluster_key="source_cluster_key" if clustered else None,
         assumptions=(
             (
-                "First eligible trace per cohort and cluster. Inference assumes independent clusters.",
+                "One seeded representative per cohort and cluster. Inference assumes independent clusters.",
             )
             if clustered
             else ("No cluster keys supplied. Inference assumes independent trace IDs.",)
@@ -575,6 +576,11 @@ def _evaluate_trace(
                 code = "scorer_invalid_output"
                 if exc.reason == "score_trace_mismatch":
                     message = "The scorer returned a result for a different trace."
+                elif exc.reason == "identical_output_delta":
+                    message = (
+                        "The scorer returned a nonzero delta for identical text-only outputs. "
+                        "Compare both outputs on the same scale and return zero for ties."
+                    )
                 elif provider == "stub":
                     message = (
                         "The stub scorer supplied no valid score. Configure "

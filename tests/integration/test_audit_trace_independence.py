@@ -95,3 +95,113 @@ def test_unidentified_clusters_fail_closed(mixed: bool) -> None:
     assert not calls
     assert report.verdict_state == "inconclusive"
     assert {failure.code for failure in report.failures} == {"cluster_identity_missing"}
+
+
+def _turns(sessions: int, cohort: str = "baseline") -> list[StubTraceSpec]:
+    return [
+        StubTraceSpec(
+            f"{cohort}-{session}-{turn}",
+            "prompt",
+            "original",
+            cohort=cohort,
+            cluster_key=f"session-{session}",
+        )
+        for session in range(sessions)
+        for turn in ("easy", "hard")
+    ]
+
+
+def test_reversing_session_turns_cannot_hide_regressions() -> None:
+    specs = _turns(100)
+    floor = TrustFloor()
+    policy = DecisionPolicy()
+    runtime = replace(
+        _default_runtime(floor=floor, policy=policy), experiment_shape="regression_check"
+    )
+
+    def evaluate(rows, seed):
+        selected = []
+
+        def delta(trace):
+            selected.append(trace.trace_id)
+            return -1.0 if trace.trace_id.endswith("hard") else 0.0
+
+        report = run_pipeline(
+            StubTraceSource(specs=rows),
+            delta_fn=delta,
+            floor=floor,
+            policy=policy,
+            runtime=replace(runtime, selection_seed=seed),
+            methodology=_default_methodology(),
+            cache_summary=_default_cache_summary(),
+        )
+        return selected, report
+
+    forward, report = evaluate(specs, 42)
+    backward, reverse_report = evaluate(specs[::-1], 42)
+    assert report.verdict_state == reverse_report.verdict_state == "dont_ship"
+    assert forward == backward[::-1]
+    assert len(forward) == len({tid.rsplit("-", 1)[0] for tid in forward}) == 100
+    assert 0 < report.cohort_results[0].regressed_count < 100
+    assert evaluate(specs, 77)[0] != forward
+    assert "seeded" in report.methodology.bootstrap.assumptions[0].lower()
+
+
+def test_cluster_limits_count_sessions_and_ignore_later_evicted_turns() -> None:
+    from whatifd.selection import select_traces
+
+    specs = _turns(40) + _turns(40, "failure")
+    config = SelectionConfig(
+        seed=17,
+        baseline_cohort=CohortSelectionConfig(limit=7),
+        failure_cohort=CohortSelectionConfig(limit=4),
+    )
+
+    def select(rows):
+        result, findings = select_traces((x.to_raw_trace() for x in rows), config)
+        assert all(
+            f.details["eligible_units"] == 40
+            for f in findings
+            if f.code == "cohort_selection_applied"
+        )
+        return [r.trace_id for r in result]
+
+    # All second turns arrive after the baseline reservoir is full.
+    interleaved = specs[::2] + specs[1::2]
+    selected = select(interleaved)
+    assert set(selected) == set(select(specs[1::2] + specs[::2]))
+    assert set(selected) == set(select(specs + specs))
+    assert selected == [s.trace_id for s in interleaved if s.trace_id in selected]
+    units = {tid.rsplit("-", 1)[0] for tid in selected}
+    assert len(units) == len(selected) == 11
+    assert {u for u in units if u.startswith("failure-")} == {f"failure-{i}" for i in range(4)}
+    assert units == {tid.rsplit("-", 1)[0] for tid in select(specs[::2])}
+
+
+def test_seeded_representative_uses_only_eligible_turns() -> None:
+    import hashlib
+    import json
+
+    from whatifd.selection import select_traces
+
+    specs = _turns(20)
+    rows = [s.to_raw_trace() for s in specs]
+    for i, trace in enumerate(rows):
+        if i > 0:
+            rows[i] = trace.model_copy(update={"metadata": {"tags": ["eligible"]}})
+    for seed in (0, 7, 1234):
+        config = SelectionConfig(
+            seed=seed, baseline_cohort=CohortSelectionConfig(limit=20, filter="tag:eligible")
+        )
+        result, _ = select_traces(iter(rows), config)
+        expected = [rows[1].trace_id]
+        for i in range(2, len(rows), 2):
+            pair = [r.trace_id for r in rows[i : i + 2]]
+            ranks = {
+                tid: hashlib.sha256(
+                    json.dumps([seed, tid], separators=(",", ":")).encode()
+                ).digest()
+                for tid in pair
+            }
+            expected.append(min(pair, key=ranks.__getitem__))
+        assert [r.trace_id for r in result] == expected

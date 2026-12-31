@@ -64,7 +64,9 @@ class _ScorerStructuralError(Exception):
         *,
         message: str,
         rationale_classification: str | None = None,
-        reason: Literal["invalid_paired_score", "score_trace_mismatch"] = "invalid_paired_score",
+        reason: Literal[
+            "invalid_paired_score", "score_trace_mismatch", "identical_output_delta"
+        ] = "invalid_paired_score",
     ) -> None:
         super().__init__(message)
         self.rationale_classification = rationale_classification

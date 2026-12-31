@@ -62,6 +62,7 @@ selection:
 - Rates and intervals describe sampled turns in independent sessions. For last-turn or whole-session decisions, construct that outcome upstream. Choose the seed before inspecting results. Programmatic runs without selection use `runtime.selection_seed` for the within-session choice.
 - Set `require_cluster_key: true` when the experiment requires grouping. Traces with and without cluster identities in the same eligible snapshot make the run Inconclusive. With the default `false` and no cluster identities at all, the report states its independent-trace assumption.
 - `max_source_traces` defaults to 10,000 emitted traces. A run reads at most one extra trace to detect that the source exceeded the budget. It returns an Inconclusive report before replay if the snapshot is too large. Configure the query, time window, and any request or span limits at the source, particularly for providers that assemble spans before yielding a trace.
+- Read **Cohort selection** separately for each cohort. `tag_filter_applied` indicates whether a filter was configured. Of the `distinct_traces` in that cohort after deduplication, `filtered_out` were excluded by the tag filter. The remaining `matched` traces provide `eligible_units` after session grouping. Only then does the cap apply. The label stays private. A filtered baseline can be paired with an unfiltered failure cohort, so check both scopes before interpreting a subgroup result.
 - The Markdown and JSON report matched and selected counts, the selection method and the cap. `runtime.selection_seed` records the seed. Each JSON selection finding includes a SHA-256 digest of the canonical JSON array of selected IDs in replay order, so a reviewer with the source snapshot can verify membership without putting the ID list in the report.
 
 Programmatic callers can supply `selection=SelectionConfig(...)`. With `selection` omitted, the incoming iterator supplies the eligible cohorts. Identity and cluster checks still apply.
@@ -80,6 +81,8 @@ For Phoenix, use a list or tuple of nonempty strings without surrounding whitesp
 ### Name the paired metric
 
 Set `scorer.metric_id` to a public identifier such as `order_exact_match` when the callback compares candidate and original order answers against the expected answer. Use an ASCII letter followed by up to 63 letters, digits, underscores or hyphens. The identifier appears in the methodology, decision policy and endpoint labels, including the severe regression check. A metric change makes runs incompatible for experimental comparison.
+
+When replay succeeds but scores are missing, check **Observation accounting** in the Markdown report. It groups rejected scores across cohorts and suggests fixes. Use the JSON failure records for individual reasons. Correct the scorer before collecting additional traces.
 
 If omitted, the CLI reports `paired_delta`. The label describes the score you declare and does not validate the callback. Keep secrets, customer details and rubric text out of the identifier. The CLI scorer cache remains off, including when `scorer.cache_mode` requests caching.
 

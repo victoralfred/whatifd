@@ -112,6 +112,7 @@ def select_traces(
     if config is not None and config.failure_cohort is not None:
         configs["failure"] = config.failure_cohort
     samples: dict[str, list[tuple[int, RawTrace]]] = {name: [] for name in configs}
+    filtered_out = dict.fromkeys(configs, 0)
     matches = dict.fromkeys(configs, 0)
     units = dict.fromkeys(configs, 0)
     seed = config.seed if config is not None else default_seed
@@ -187,8 +188,12 @@ def select_traces(
                     "Cannot determine tag membership. Supply a unique root span for each trace.",
                     {"row": scanned, "reason": "root_tags_unavailable"},
                 )
-            if config is not None and (spec is None or not _matches_filter(trace, spec.filter)):
-                continue
+            if config is not None:
+                if spec is None:
+                    continue
+                if not _matches_filter(trace, spec.filter):
+                    filtered_out[cohort] += 1
+                    continue
             matches[cohort] = matches.get(cohort, 0) + 1
             sample = samples.setdefault(cohort, [])
             group = (trace.cluster_key or "").strip()
@@ -275,19 +280,34 @@ def select_traces(
         sample.sort(key=lambda item: item[0])
         method = "seeded unit reservoir" if cohort == "baseline" else "source order"
         limit = configs[cohort].limit
+        has_filter = configs[cohort].filter is not None
+        excluded = filtered_out[cohort]
+        matched = matches[cohort]
+        eligible = units[cohort]
+        distinct = matched + excluded
+        filter_scope = (
+            f"tag filter excluded {excluded} of {distinct} distinct trace{'s' if distinct != 1 else ''}"
+            if has_filter
+            else "no tag filter"
+        )
         selected_ids = [trace.trace_id for _, trace in sample]
         findings.append(
             make_decision_finding(
                 "cohort_selection_applied",
                 message=(
-                    f"{cohort}: selected {len(sample)} of {matches[cohort]} matching traces "
+                    f"{cohort}: {filter_scope}. "
+                    f"{matched} matching trace{'s' if matched != 1 else ''}. "
+                    f"Selected {len(sample)} of {eligible} eligible unit{'s' if eligible != 1 else ''} "
                     f"by {method} (limit {limit}, source traces scanned {scanned})."
                 ),
                 details={
                     "cohort": cohort,
                     "selected": len(sample),
-                    "matched": matches[cohort],
-                    "eligible_units": units[cohort],
+                    "tag_filter_applied": has_filter,
+                    "distinct_traces": distinct,
+                    "filtered_out": excluded,
+                    "matched": matched,
+                    "eligible_units": eligible,
                     "effective_units": len(sample),
                     "limit": limit,
                     "method": method,

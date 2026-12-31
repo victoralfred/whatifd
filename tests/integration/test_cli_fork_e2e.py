@@ -203,6 +203,10 @@ def test_fork_applies_each_cohort_limit_before_replay(
         if finding["code"] == "cohort_selection_applied"
     ]
     assert (baseline["matched"], failure["matched"]) == (8, 9)
+    for details in (baseline, failure):
+        assert details["tag_filter_applied"] is False
+        assert details["filtered_out"] == 0
+        assert details["distinct_traces"] == details["matched"]
     assert len(baseline["selected_ids_sha256"]) == 64
 
     first_replays = replayed[:]
@@ -243,11 +247,28 @@ def test_fork_applies_tag_filter_before_limit_and_floor(
     assert cohort["selected"] == 2
     assert cohort["scored"] == 2
 
+    def check_filter(report, excluded):
+        (details,) = [
+            f["details"]
+            for f in report["decision_findings"]
+            if f["code"] == "cohort_selection_applied"
+        ]
+        assert details["tag_filter_applied"] is True
+        assert details["filtered_out"] == excluded
+        assert details["distinct_traces"] == details["matched"] + excluded == 8
+        markdown = (tmp_path / "verdict.md").read_text()
+        assert f"tag filter excluded {excluded} of 8 distinct traces" in markdown
+        for secret in ("fixture-match", "tag:absent"):
+            assert secret not in markdown
+            assert secret not in json.dumps(report)
+
+    check_filter(report, 6)
     cfg["selection"]["baseline_cohort"]["filter"] = "tag:absent"
     cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
     exit_code, report = _fork_json(tmp_path, cfg_path)
     assert exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
     assert report["cohort_results"] == []
+    check_filter(report, 8)
     assert any(
         finding["code"] == "required_cohort_absent" for finding in report["decision_findings"]
     )
@@ -362,6 +383,9 @@ def test_fork_rejects_invalid_paired_scores(
     assert len(report["failures"]) == 100
     assert {failure["code"] for failure in report["failures"]} == {"scorer_invalid_output"}
     assert {failure["details"]["provider"] for failure in report["failures"]} == {"inspect_ai"}
+    markdown = (tmp_path / "verdict.md").read_text()
+    assert "100 rejected scores" in markdown
+    assert "finite paired delta" in markdown
 
 
 def test_whatif_fork_e2e_setup_failure_no_traces(
@@ -1026,7 +1050,11 @@ def test_fork_excludes_scores_from_an_unrelated_trace(
     }
     assert "unrelated-private-trace" not in json.dumps(report)
     assert "fixture-stale-model" not in json.dumps(report)
-    assert "unrelated-private-trace" not in (tmp_path / "verdict.md").read_text()
+    markdown = (tmp_path / "verdict.md").read_text()
+    assert "unrelated-private-trace" not in markdown
+    assert f"{wrong_count} rejected score" in markdown
+    assert "different trace" in markdown
+    assert "scorer.adapter=inspect_ai" not in markdown
 
 
 @pytest.mark.parametrize(
@@ -1143,3 +1171,9 @@ def test_rejects_candidate_only_credit_for_identical_answers(tmp_path, monkeypat
         for f in report["failures"]
     )
     assert "private" not in json.dumps(report)
+    markdown = (tmp_path / "verdict.md").read_text()
+    assert "private" not in markdown
+    assert markdown.count("80 rejected scores") == 1
+    assert "nonzero delta for identical text-only outputs" in markdown
+    assert "return zero for ties" in markdown
+    assert markdown.index("80 rejected scores") < markdown.index("## Suggested next steps")

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 
+from whatifd.decision.failure_codes import make_failure_record
 from whatifd.decision.finding_codes import make_decision_finding
 from whatifd.render import render_full_report
 from whatifd.report.projection import project_to_report_v01
@@ -378,3 +379,23 @@ class TestReplayValidity:
         assert "selected," in out
         assert "replayed (" in out
         assert "scored (" in out
+
+
+def test_rejected_scores_group_by_safe_reason_without_echoing_failure_text() -> None:
+    failures = [
+        make_failure_record(
+            "scorer_invalid_output",
+            id=f"failure-{i}",
+            trace_id=f"private-trace-{i}",
+            message="private error",
+            details={"provider": "private provider", "reason": reason},
+        )
+        for i, reason in enumerate(
+            ["identical_output_delta", "private reason", "identical_output_delta"]
+        )
+    ]
+    text = render_full_report(_report_for(inconclusive(), failures=failures))
+    assert text.count("2 rejected scores across the run") == 1
+    assert text.count("1 rejected score across the run") == 1
+    assert "private" not in text
+    assert "rejected score" not in render_full_report(_report_for(ship()))

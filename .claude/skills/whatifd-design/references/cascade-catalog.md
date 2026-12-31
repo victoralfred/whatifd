@@ -22,6 +22,14 @@ Format per entry:
 
 ## Open cascades (must resolve before schema freeze)
 
+### Simulation W30 — missing cohort scope and mixed selection units
+
+**Resolved** in selection accounting and CLI tests. The remote baseline selected two of 250 distinct traces while the failure cohort had no tag filter. Count tag exclusions per configured cohort after deduplication, before session grouping and caps. Disclose filter presence even at zero exclusions. Never print the label. Compare selected units to eligible units. These additive finding details describe the source snapshot and do not establish coverage of unobserved segments.
+
+### Simulation W29 — missing score diagnostics in Markdown
+
+**Resolved** in the renderer and CLI regression tests. An invalid judge can leave every replay without a score. Count trace-level `scorer_invalid_output` records once per reason across the run and show a fixed correction in observation accounting. Keep provider text, IDs and unknown detail values out of the summary. Decision rules and the JSON contract stay unchanged.
+
 ### Simulation W28 — order bias within a session
 
 First-eligible selection can hide every later regression. Supersede W05's within-group rule with the minimum seeded trace-ID rank in each eligible cohort and session. The cohort cap still operates on units in order of first appearance. Use a separate deterministic rank so extra turns cannot change reservoir draws. Keep one selected payload per retained unit and replay in source order. Report the sampling scope and version the CLI selection fingerprint. These observations describe sampled turns, without guaranteeing a whole-session outcome.

@@ -392,6 +392,9 @@ whatifd() {
         assert {f["code"] for f in report["failures"]} == {"scorer_invalid_output"}
         assert {f["details"]["provider"] for f in report["failures"]} == {"stub"}
         assert "scorer.adapter=inspect_ai" in report["failures"][0]["message"]
+        markdown = (tmp_path / values["report_md"]).read_text()
+        assert "100 rejected scores" in markdown
+        assert markdown.count("scorer.adapter=inspect_ai") == 1
 
 
 class TestStepGuards:

@@ -22,6 +22,10 @@ Format per entry:
 
 ## Open cascades (must resolve before schema freeze)
 
+### Simulation W27 — nonzero deltas on identical text-only pairs
+
+A candidate-only scorer can turn unchanged responses into gains. At the fork boundary, capture whether the paired text is identical before the callback runs. Require zero for such pairs when there is no other output evidence. Reject either sign as a score failure before judge provenance and aggregation, preserving the successful replay and the missing-outcome denominator. The CLI comparison fingerprint distinguishes this validation rule. Tool spans, metadata and extension fields can legitimately affect scoring. Custom programmatic delta functions supply no comparable pair to the core. Scorer validity and calibration remain unmeasured.
+
 ### Simulation W21 — Datadog root integrity
 
 The first workflow or agent in an export can be a child. Resolve a unique parentless span and validate per-trace span IDs and connectivity before projecting replay inputs. Unattributable spans and ambiguous trees stop the snapshot before replay. A valid tree with missing root text retains its cohort, tags and session for selection and missing-outcome accounting. This supersedes the earlier span-kind fallback.

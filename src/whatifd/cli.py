@@ -581,7 +581,9 @@ def _run_fork_pipeline(
                     [cfg.source.model_dump(mode="json"), cfg.selection.model_dump(mode="json")],
                 ),
                 scorer=fingerprint(
-                    key, "scorer", [score_build, cfg.scorer.model_dump(mode="json")]
+                    key,
+                    "scorer",
+                    ["text-only-ties-v1", score_build, cfg.scorer.model_dump(mode="json")],
                 ),
             )
         published = publish_bundle(

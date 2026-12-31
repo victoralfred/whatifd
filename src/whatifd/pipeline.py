@@ -575,6 +575,11 @@ def _evaluate_trace(
                 code = "scorer_invalid_output"
                 if exc.reason == "score_trace_mismatch":
                     message = "The scorer returned a result for a different trace."
+                elif exc.reason == "identical_output_delta":
+                    message = (
+                        "The scorer returned a nonzero delta for identical text-only outputs. "
+                        "Compare both outputs on the same scale and return zero for ties."
+                    )
                 elif provider == "stub":
                     message = (
                         "The stub scorer supplied no valid score. Configure "

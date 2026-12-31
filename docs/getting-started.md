@@ -299,6 +299,8 @@ with open("report.json", "wb") as fh:
 
 ## Wiring a real scorer
 
+In `fork`, return zero when the two response texts are identical and neither output carries tools or other evidence. A nonzero value in this case becomes `scorer_invalid_output` with reason `identical_output_delta`. The replay still counts, and the score is missing. This check also applies to small nonzero values below the practical effect threshold. Tool spans, replay metadata and extension fields can distinguish otherwise equal answers. Test your scorer with ties, known losses and reversed pairs. A numeric range check cannot validate a judge's rubric. Programmatic `delta_fn` callers must enforce their own comparisons.
+
 Replace the deterministic `delta_fn` above with a closure over a real `Scorer`. Pattern from `tests/integration/test_real_adapters.py`:
 
 For `fork` and for `run_pipeline`, the decision layer expects a finite paired delta in `[-1, 1]`: candidate score minus original score on the same `[0, 1]` scale. A custom scorer should compare the two outputs under the same rubric or subtract their normalized scores. A standalone candidate score has different semantics. A scorer adapter must return the input `ScoreCase.trace_id` in its

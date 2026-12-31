@@ -1098,3 +1098,48 @@ def test_fork_retains_policy_precision_in_verified_evidence(
         assert float(findings["median_ci_too_wide"]["width"]) == width
     verified = runner.invoke(app, ["verify-bundle", paths["bundle_dir"]])
     assert verified.exit_code == 0, verified.output
+
+
+def test_rejects_candidate_only_credit_for_identical_answers(tmp_path, monkeypatch):
+    """Eighty unchanged answers once masked twenty regressions with a Ship."""
+    _patch_source(monkeypatch, baseline=100, failure=24)
+
+    def replay(trace_input, config, tool_cache):
+        cohort, i = trace_input.trace_id.split("-")
+        return ReplayOutput(text="original" if cohort == "baseline" and int(i) >= 20 else "other")
+
+    def candidate_only(case):
+        correct = case.cohort == "failure" or case.replayed_output.text == "original"
+        # A mutable callback must not be able to change the comparison after replay.
+        case.replayed_output.text = "private mutation"
+        return types.SimpleNamespace(value=float(correct), explanation="private rationale")
+
+    module = sys.modules[_RUNNER_FIXTURE_MODULE]
+    monkeypatch.setattr(module, "run", replay)
+    monkeypatch.setattr(module, "score", candidate_only, raising=False)
+    path = _write_config(tmp_path)
+    cfg = yaml.safe_load(path.read_text())
+    cfg["selection"] = {"baseline_cohort": {"limit": 100}, "failure_cohort": {"limit": 24}}
+    cfg["scorer"] = {
+        "adapter": "inspect_ai",
+        "score_fn": f"python:{_RUNNER_FIXTURE_MODULE}:score",
+        "judge_provider": "fixture",
+        "judge_model_id": "candidate-only",
+        "rubric_id": "correctness",
+        "rubric_text": "Compare the two answers.",
+    }
+    path.write_text(yaml.safe_dump(cfg))
+
+    code, report = _fork_json(tmp_path, path)
+    assert code == 2 and report["verdict_state"] == "inconclusive"
+    cohorts = {row["name"]: row for row in report["cohort_results"]}
+    base = cohorts["baseline"]
+    assert (base["selected"], base["replayed"], base["scored"]) == (100, 100, 20)
+    assert base["improved_count"] == 0
+    assert cohorts["failure"]["improved_count"] == 24
+    assert len(report["failures"]) == 80
+    assert all(
+        f["code"] == "scorer_invalid_output" and f["details"]["reason"] == "identical_output_delta"
+        for f in report["failures"]
+    )
+    assert "private" not in json.dumps(report)

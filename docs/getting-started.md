@@ -81,6 +81,8 @@ For Phoenix, use a list or tuple of nonempty strings without surrounding whitesp
 
 Set `scorer.metric_id` to a public identifier such as `order_exact_match` when the callback compares candidate and original order answers against the expected answer. Use an ASCII letter followed by up to 63 letters, digits, underscores or hyphens. The identifier appears in the methodology, decision policy and endpoint labels, including the severe regression check. A metric change makes runs incompatible for experimental comparison.
 
+When replay succeeds but scores are missing, check **Observation accounting** in the Markdown report. It groups rejected scores across cohorts and suggests fixes. Use the JSON failure records for individual reasons. Correct the scorer before collecting additional traces.
+
 If omitted, the CLI reports `paired_delta`. The label describes the score you declare and does not validate the callback. Keep secrets, customer details and rubric text out of the identifier. The CLI scorer cache remains off, including when `scorer.cache_mode` requests caching.
 
 ## Running a PR evaluation

@@ -362,6 +362,9 @@ def test_fork_rejects_invalid_paired_scores(
     assert len(report["failures"]) == 100
     assert {failure["code"] for failure in report["failures"]} == {"scorer_invalid_output"}
     assert {failure["details"]["provider"] for failure in report["failures"]} == {"inspect_ai"}
+    markdown = (tmp_path / "verdict.md").read_text()
+    assert "100 rejected scores" in markdown
+    assert "finite paired delta" in markdown
 
 
 def test_whatif_fork_e2e_setup_failure_no_traces(
@@ -1026,7 +1029,11 @@ def test_fork_excludes_scores_from_an_unrelated_trace(
     }
     assert "unrelated-private-trace" not in json.dumps(report)
     assert "fixture-stale-model" not in json.dumps(report)
-    assert "unrelated-private-trace" not in (tmp_path / "verdict.md").read_text()
+    markdown = (tmp_path / "verdict.md").read_text()
+    assert "unrelated-private-trace" not in markdown
+    assert f"{wrong_count} rejected score" in markdown
+    assert "different trace" in markdown
+    assert "scorer.adapter=inspect_ai" not in markdown
 
 
 @pytest.mark.parametrize(
@@ -1143,3 +1150,9 @@ def test_rejects_candidate_only_credit_for_identical_answers(tmp_path, monkeypat
         for f in report["failures"]
     )
     assert "private" not in json.dumps(report)
+    markdown = (tmp_path / "verdict.md").read_text()
+    assert "private" not in markdown
+    assert markdown.count("80 rejected scores") == 1
+    assert "nonzero delta for identical text-only outputs" in markdown
+    assert "return zero for ties" in markdown
+    assert markdown.index("80 rejected scores") < markdown.index("## Suggested next steps")

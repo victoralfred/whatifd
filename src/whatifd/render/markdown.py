@@ -62,6 +62,7 @@ full-report to the same Markdown file.
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import TYPE_CHECKING
 
 from whatifd.decision.fix_suggestions import FIX_SUGGESTION_REGISTRY
@@ -120,6 +121,7 @@ def render_full_report(report: ReportV01, *, manifest_href: str = "manifest.json
         for finding in report.decision_findings
         if finding.code in {"cohort_observation_accounting", "replay_recording_coverage"}
     ]
+    accounting_messages.extend(_score_rejections(report))
     if accounting_messages:
         sections.append(["## Observation accounting", "", *accounting_messages])
 
@@ -154,6 +156,34 @@ def render_full_report(report: ReportV01, *, manifest_href: str = "manifest.json
 # ---------------------------------------------------------------------------
 # Section helpers
 # ---------------------------------------------------------------------------
+
+
+def _score_rejections(report: ReportV01) -> list[str]:
+    """Summarize across cohorts without echoing failure text or arbitrary details."""
+    counts: Counter[str] = Counter()
+    for failure in report.failures:
+        if failure.code != "scorer_invalid_output" or failure.scope != "trace":
+            continue
+        reason = failure.details.get("reason")
+        if reason == "identical_output_delta":
+            advice = (
+                "The scorer returned a nonzero delta for identical text-only outputs. "
+                "Compare both outputs on the same scale and return zero for ties."
+            )
+        elif reason == "score_trace_mismatch":
+            advice = "The result belongs to a different trace. Check the scorer's trace IDs."
+        elif failure.details.get("provider") == "stub":
+            advice = (
+                "The stub scorer supplied no valid score. Configure "
+                "`scorer.adapter=inspect_ai` with a paired score function."
+            )
+        else:
+            advice = "Check that the scorer returns a finite paired delta in `[-1, 1]`."
+        counts[advice] += 1
+    return [
+        f"- {count} rejected score{'s' if count != 1 else ''} across the run. {advice}"
+        for advice, count in counts.items()
+    ]
 
 
 def _verdict_header(report: ReportV01) -> list[str]:

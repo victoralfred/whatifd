@@ -578,7 +578,11 @@ def _run_fork_pipeline(
                 selection=fingerprint(
                     key,
                     "selection",
-                    [cfg.source.model_dump(mode="json"), cfg.selection.model_dump(mode="json")],
+                    [
+                        "seeded-turn-v1",
+                        cfg.source.model_dump(mode="json"),
+                        cfg.selection.model_dump(mode="json"),
+                    ],
                 ),
                 scorer=fingerprint(
                     key,

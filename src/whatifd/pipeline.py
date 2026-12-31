@@ -332,6 +332,7 @@ def _run_pipeline(
         return select_traces(
             trace_source.iter_traces(),
             selection,
+            default_seed=runtime.selection_seed,
             observe_source=evidence.observe_source if evidence is not None else None,
         )
 
@@ -401,13 +402,13 @@ def _run_pipeline(
     verdict = replace(
         verdict, findings=[*verdict.findings, *selection_findings, *accounting, fidelity]
     )
-    clustered = any(trace.cluster_key for trace in raw_traces)
+    clustered = any((trace.cluster_key or "").strip() for trace in raw_traces)
     bootstrap = replace(
         methodology.bootstrap,
         cluster_key="source_cluster_key" if clustered else None,
         assumptions=(
             (
-                "First eligible trace per cohort and cluster. Inference assumes independent clusters.",
+                "One seeded representative per cohort and cluster. Inference assumes independent clusters.",
             )
             if clustered
             else ("No cluster keys supplied. Inference assumes independent trace IDs.",)

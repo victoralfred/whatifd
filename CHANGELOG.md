@@ -21,6 +21,7 @@ change is called out under `### Changed (BREAKING)`.
 
 ### Fixed
 
+- **W28** Choose one seeded trace per eligible cohort and session. The prior first-eligible rule could miss later losses purely because of export order. Recreate both comparison bundles with the new selection rule.
 - **W27** Reject nonzero scores on identical text-only output pairs in `fork`. Preserve replay counts and exclude these scores from judge provenance. Regenerate both bundles when comparing experiments across this validation change.
 - **W26** Match Phoenix root tags across flat, nested and DataFrame exports. Conflicting or malformed tags stop the snapshot. Set `scorer.metric_id` to label the CLI methodology and endpoints. Existing configs default to `paired_delta` and offline demos use `exact_match`.
 - **W25** Preserve the computed median and bootstrap bounds through policy evaluation and evidence verification. A gain of 0.0504 now clears epsilon 0.05, and an interval of width 0.0104 exceeds a cap of 0.0101. Recreate older forensic bundles if their rounded results no longer reproduce.

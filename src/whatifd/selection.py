@@ -88,18 +88,25 @@ def _trace_signature(trace: RawTrace) -> bytes:
     ).digest()
 
 
+def _turn_rank(seed: int, trace: RawTrace) -> tuple[bytes, str]:
+    """Rank by identity alone, independently of source order and reservoir draws."""
+    digest = hashlib.sha256(canonical_json_bytes([seed, trace.trace_id])).digest()
+    return digest, trace.trace_id
+
+
 def select_traces(
     traces: Iterator[RawTrace],
     config: SelectionConfig | None,
     *,
+    default_seed: int = 42,
     observe_source: Callable[[RawTrace, bytes], None] | None = None,
 ) -> tuple[list[RawTrace], list[DecisionFinding]]:
-    """Keep the first matching failures and a seeded sample of matching baselines.
+    """Keep the first eligible failure units and a seeded reservoir of baseline units.
 
     The baseline reservoir is sampled over the complete ordered source snapshot.
     One extra read distinguishes a snapshot at the scan limit from an incomplete
-    one. Both cohorts retain source order for replay, and only selected payloads
-    are retained by this stage.
+    one. Within a retained cluster the lowest seeded rank wins. Both cohorts
+    replay in source order. Only selected payloads are retained by this stage.
     """
     configs = {"baseline": config.baseline_cohort} if config is not None else {}
     if config is not None and config.failure_cohort is not None:
@@ -107,7 +114,8 @@ def select_traces(
     samples: dict[str, list[tuple[int, RawTrace]]] = {name: [] for name in configs}
     matches = dict.fromkeys(configs, 0)
     units = dict.fromkeys(configs, 0)
-    rng = random.Random(config.seed if config is not None else 42)
+    seed = config.seed if config is not None else default_seed
+    rng = random.Random(seed)
     scanned = 0
     scanned_bytes = 0
     max_traces = config.max_source_traces if config is not None else DEFAULT_MAX_SOURCE_TRACES
@@ -118,7 +126,9 @@ def select_traces(
     unclustered_rows = 0
     seen: dict[str, bytes] = {}
     conflicts: set[str] = set()
-    groups: set[tuple[str, str]] = set()
+    # None records units already counted but outside the sample. Their
+    # later turns must neither re-enter nor overwrite a recycled slot.
+    slots: dict[tuple[str, str], int | None] = {}
     metrics = active_metrics.get()
 
     try:
@@ -180,22 +190,37 @@ def select_traces(
             if config is not None and (spec is None or not _matches_filter(trace, spec.filter)):
                 continue
             matches[cohort] = matches.get(cohort, 0) + 1
-            if group := (trace.cluster_key or "").strip():
+            sample = samples.setdefault(cohort, [])
+            group = (trace.cluster_key or "").strip()
+            key = (cohort, group)
+            if group:
                 clustered_rows += 1
-                key = (cohort, group)
-                if key in groups:
+                if key in slots:
+                    current = slots[key]
+                    if current is not None and _turn_rank(seed, trace) < _turn_rank(
+                        seed, sample[current][1]
+                    ):
+                        sample[current] = (index, trace)
                     continue
-                groups.add(key)
+                slots[key] = None
             else:
                 unclustered_rows += 1
             units[cohort] = units.get(cohort, 0) + 1
-            sample = samples.setdefault(cohort, [])
             if spec is None or len(sample) < spec.limit:
+                slot = len(sample)
                 sample.append((index, trace))
             elif cohort == "baseline":
                 slot = rng.randrange(units[cohort])
-                if slot < spec.limit:
-                    sample[slot] = (index, trace)
+                if slot >= spec.limit:
+                    continue
+                evicted = (sample[slot][1].cluster_key or "").strip()
+                if evicted:
+                    slots[cohort, evicted] = None
+                sample[slot] = (index, trace)
+            else:
+                continue
+            if group:
+                slots[key] = slot
     finally:
         if isinstance(traces, Generator):
             traces.close()
@@ -212,12 +237,17 @@ def select_traces(
             f"{unclustered_rows} eligible traces have no cluster identity.",
             {"missing": unclustered_rows, "with_cluster": clustered_rows},
         )
+    scope = (
+        " One seeded representative per cohort and cluster. Rates describe sampled turns only."
+        if clustered_rows
+        else ""
+    )
     findings = [
         make_decision_finding(
             "source_identity_accounting",
             message=(
                 f"Scanned {scanned} rows, dropped {duplicate_rows} duplicate rows, and retained "
-                f"{sum(units.values())} eligible evidence units before cohort limits."
+                f"{sum(units.values())} eligible evidence units before cohort limits.{scope}"
             ),
             details={
                 "scanned": scanned,

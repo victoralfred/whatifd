@@ -203,6 +203,10 @@ def test_fork_applies_each_cohort_limit_before_replay(
         if finding["code"] == "cohort_selection_applied"
     ]
     assert (baseline["matched"], failure["matched"]) == (8, 9)
+    for details in (baseline, failure):
+        assert details["tag_filter_applied"] is False
+        assert details["filtered_out"] == 0
+        assert details["distinct_traces"] == details["matched"]
     assert len(baseline["selected_ids_sha256"]) == 64
 
     first_replays = replayed[:]
@@ -243,11 +247,28 @@ def test_fork_applies_tag_filter_before_limit_and_floor(
     assert cohort["selected"] == 2
     assert cohort["scored"] == 2
 
+    def check_filter(report, excluded):
+        (details,) = [
+            f["details"]
+            for f in report["decision_findings"]
+            if f["code"] == "cohort_selection_applied"
+        ]
+        assert details["tag_filter_applied"] is True
+        assert details["filtered_out"] == excluded
+        assert details["distinct_traces"] == details["matched"] + excluded == 8
+        markdown = (tmp_path / "verdict.md").read_text()
+        assert f"tag filter excluded {excluded} of 8 distinct traces" in markdown
+        for secret in ("fixture-match", "tag:absent"):
+            assert secret not in markdown
+            assert secret not in json.dumps(report)
+
+    check_filter(report, 6)
     cfg["selection"]["baseline_cohort"]["filter"] = "tag:absent"
     cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
     exit_code, report = _fork_json(tmp_path, cfg_path)
     assert exit_code == EXIT_INCONCLUSIVE_OR_SETUP_FAILURE
     assert report["cohort_results"] == []
+    check_filter(report, 8)
     assert any(
         finding["code"] == "required_cohort_absent" for finding in report["decision_findings"]
     )

@@ -205,3 +205,33 @@ def test_seeded_representative_uses_only_eligible_turns() -> None:
             }
             expected.append(min(pair, key=ranks.__getitem__))
         assert [r.trace_id for r in result] == expected
+
+
+def test_tag_filter_scope_is_per_cohort_before_session_sampling() -> None:
+    from whatifd.selection import select_traces
+
+    rows = [s.to_raw_trace() for s in _turns(4) + _turns(3, "failure")]
+    for trace in rows[:6]:
+        trace.metadata["tags"] = ["private-segment"]
+    config = SelectionConfig(
+        baseline_cohort=CohortSelectionConfig(limit=2, filter="tag:private-segment"),
+        failure_cohort=CohortSelectionConfig(limit=2),
+    )
+    _, findings = select_traces(iter(rows + rows), config)
+    baseline, failure = [f for f in findings if f.code == "cohort_selection_applied"]
+    assert "private-segment" not in repr(findings)
+    assert "tag filter excluded 2 of 8 distinct traces" in baseline.message
+    assert "no tag filter" in failure.message
+    assert baseline.details["tag_filter_applied"] is True
+    assert failure.details["tag_filter_applied"] is False
+    keys = ("distinct_traces", "filtered_out", "matched", "eligible_units", "selected")
+    assert [baseline.details[k] for k in keys] == [8, 2, 6, 3, 2]
+    assert [failure.details[k] for k in keys] == [6, 0, 6, 3, 2]
+    assert "6 matching traces" in baseline.message
+    assert "2 of 3 eligible units" in baseline.message
+
+    # A configured filter still scopes the claim when every observed trace matches.
+    _, matching = select_traces(iter(rows[:6]), config)
+    scoped = next(f for f in matching if f.code == "cohort_selection_applied")
+    assert scoped.details["tag_filter_applied"] is True
+    assert "tag filter excluded 0 of 6 distinct traces" in scoped.message

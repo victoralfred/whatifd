@@ -22,6 +22,10 @@ Format per entry:
 
 ## Open cascades (must resolve before schema freeze)
 
+### Simulation W30 — missing cohort scope and mixed selection units
+
+**Resolved** in selection accounting and CLI tests. The remote baseline selected two of 250 distinct traces while the failure cohort had no tag filter. Count tag exclusions per configured cohort after deduplication, before session grouping and caps. Disclose filter presence even at zero exclusions. Never print the label. Compare selected units to eligible units. These additive finding details describe the source snapshot and do not establish coverage of unobserved segments.
+
 ### Simulation W29 — missing score diagnostics in Markdown
 
 **Resolved** in the renderer and CLI regression tests. An invalid judge can leave every replay without a score. Count trace-level `scorer_invalid_output` records once per reason across the run and show a fixed correction in observation accounting. Keep provider text, IDs and unknown detail values out of the summary. Decision rules and the JSON contract stay unchanged.

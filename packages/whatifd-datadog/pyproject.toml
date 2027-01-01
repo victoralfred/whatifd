@@ -1,6 +1,6 @@
 [project]
 name = "whatifd-datadog"
-version = "0.3.1"
+version = "0.3.1rc1"
 description = "Datadog LLM Observability `TraceSource` adapter for whatifd."
 readme = "README.md"
 license = { text = "Apache-2.0" }
@@ -30,7 +30,7 @@ classifiers = [
 # `/api/v2/llm-obs/v1/spans/events[/search]` endpoints is the supported
 # read surface.
 dependencies = [
-  "whatifd>=0.3.1",
+  "whatifd==0.3.1rc1",
 ]
 
 [project.optional-dependencies]

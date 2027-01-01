@@ -13,9 +13,6 @@ name: sync whatifd-action
 # notice — so merging it cannot break the release pipeline.
 
 on:
-  push:
-    tags:
-      - "v*.*.*"
   workflow_dispatch:
     inputs:
       ref:

@@ -136,16 +136,23 @@ def test_release_uploads_every_workspace_distribution(release_checks) -> None:
     assert preflight["outputs"]["publish"] == "${{ steps.publication.outputs.publish }}"
     step = next(step for step in preflight["steps"] if step.get("id") == "publication")
     assert step["run"] == (
-        'python scripts/check_release.py --tag "$GITHUB_REF_NAME" --pypi-preflight pypi.org'
+        'python scripts/check_release.py --tag "$GITHUB_REF_NAME" --pypi-preflight test.pypi.org'
     )
     assert jobs["build"]["needs"] == "preflight"
     assert jobs["build"]["if"] == "needs.preflight.outputs.publish == 'true'"
     assert jobs["publish-whatifd"]["needs"] == "build"
     adapters = {f"publish-{p.name}" for p in projects if p.name != "whatifd"}
     assert all(jobs[job]["needs"] == "publish-whatifd" for job in adapters)
-    assert set(jobs["github-release"]["needs"]) == {"publish-whatifd", *adapters}
+    assert "github-release" not in jobs
+    for job in {"publish-whatifd", *adapters}:
+        publisher = next(
+            step
+            for step in jobs[job]["steps"]
+            if step.get("uses", "").startswith("pypa/gh-action-pypi-publish@")
+        )
+        assert publisher["with"]["repository-url"] == "https://test.pypi.org/legacy/"
     # These jobs use GitHub's default success condition to propagate skips.
-    assert all("if" not in jobs[job] for job in {"publish-whatifd", "github-release", *adapters})
+    assert all("if" not in jobs[job] for job in {"publish-whatifd", *adapters})
 
 
 @pytest.mark.parametrize(

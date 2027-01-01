@@ -1,6 +1,6 @@
 [project]
 name = "whatifd-phoenix"
-version = "0.3.1"
+version = "0.3.1rc1"
 description = "Arize Phoenix / OpenInference `TraceSource` adapter for whatifd. Phase D of the v0.2 plan."
 readme = "README.md"
 license = { text = "Apache-2.0" }
@@ -26,7 +26,7 @@ classifiers = [
 # to the constructor's `spans_provider` callable. See README §"Wiring
 # arize-phoenix-client" for the canonical hookup.
 dependencies = [
-  "whatifd>=0.3.1",
+  "whatifd==0.3.1rc1",
 ]
 
 [project.optional-dependencies]

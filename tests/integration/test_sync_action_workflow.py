@@ -37,13 +37,11 @@ def test_workflow_is_valid_yaml() -> None:
     assert "jobs" in wf and "sync" in wf["jobs"]
 
 
-def test_triggers_on_release_tags_and_dispatch() -> None:
+def test_dry_run_does_not_trigger_marketplace_sync() -> None:
     wf = _workflow()
     # `on:` parses to Python True under YAML 1.1 (unquoted on/off bool quirk).
     on = wf.get("on", wf.get(True))
-    assert "push" in on and on["push"]["tags"] == ["v*.*.*"], (
-        "sync must trigger on release tags so each release refreshes the action repo."
-    )
+    assert "push" not in on
     assert "workflow_dispatch" in on, (
         "sync must also be manually dispatchable for the initial seed."
     )

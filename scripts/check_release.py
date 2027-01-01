@@ -1,4 +1,4 @@
-"""Check workspace release versions and smoke-test its built wheels."""
+"""Check workspace release versions, publication status, and built wheels."""
 
 from __future__ import annotations
 
@@ -11,6 +11,9 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote
+from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -45,6 +48,52 @@ def check_versions(projects: list[Project], expected: str) -> None:
     if mismatches:
         raise ValueError(f"Release version {expected} disagrees with {', '.join(mismatches)}.")
     print(f"Release version {expected} matches {', '.join(project.name for project in projects)}.")
+
+
+def publication_status(project: Project, index: str) -> str:
+    name = quote(project.name, safe="")
+    version = quote(project.version, safe="")
+    url = f"https://{index}/pypi/{name}/{version}/json"
+    try:
+        with urlopen(url, timeout=15) as response:
+            payload = json.load(response)
+    except HTTPError as exc:
+        if exc.code == 404:
+            return "missing"
+        raise ValueError(f"{url} returned HTTP {exc.code}.") from exc
+    except (URLError, TimeoutError, ValueError) as exc:
+        raise ValueError(f"Unable to check publication at {url}: {exc}") from exc
+
+    files = payload.get("urls") if isinstance(payload, dict) else None
+    if not isinstance(files, list) or any(
+        not isinstance(file, dict)
+        or not isinstance(file.get("packagetype"), str)
+        or type(file.get("yanked")) is not bool
+        for file in files
+    ):
+        raise ValueError(f"Invalid release metadata at {url}.")
+    available = {file["packagetype"] for file in files if not file["yanked"]}
+    return "published" if {"bdist_wheel", "sdist"} <= available else "incomplete"
+
+
+def check_publication(projects: list[Project], index: str) -> None:
+    statuses = set()
+    for project in projects:
+        status = publication_status(project, index)
+        print(f"{project.name}=={project.version} on {index}: {status}.")
+        statuses.add(status)
+    if statuses == {"published"}:
+        print("All workspace distributions are already published. Skipping release jobs.")
+        publish = "false"
+    elif statuses == {"missing"}:
+        publish = "true"
+    else:
+        raise ValueError(
+            "The release is partially published or has missing or yanked distributions. "
+            "Review the package statuses above before publishing."
+        )
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+        output.write(f"publish={publish}\n")
 
 
 def find_wheels(projects: list[Project], directory: Path) -> dict[str, Path]:
@@ -139,9 +188,18 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", help="Require every package version to match this release tag.")
     parser.add_argument("--wheels", nargs=2, type=Path, metavar=("DIST_DIR", "CONSTRAINTS"))
+    parser.add_argument(
+        "--pypi-preflight",
+        choices=("pypi.org", "test.pypi.org"),
+        help="Check release files on this index and write the publish decision to GITHUB_OUTPUT.",
+    )
     args = parser.parse_args()
+    if args.pypi_preflight and (not args.tag or not os.environ.get("GITHUB_OUTPUT")):
+        parser.error("--pypi-preflight requires --tag and GITHUB_OUTPUT")
     projects = release_projects(ROOT)
     check_versions(projects, args.tag.removeprefix("v") if args.tag else projects[0].version)
+    if args.pypi_preflight:
+        check_publication(projects, args.pypi_preflight)
     if args.wheels:
         smoke_wheels(projects, *args.wheels)
 

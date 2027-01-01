@@ -21,6 +21,8 @@ change is called out under `### Changed (BREAKING)`.
 
 ### Fixed
 
+- Skip the Python release jobs when every workspace package for the pushed tag already has a wheel and source distribution on PyPI.
+
 - **W30** Disclose tag filtering per cohort and distinguish matching traces from eligible sampling units in the Markdown and JSON selection findings.
 - **W29** Show rejected score counts and corrective steps in Markdown, including nonzero deltas on identical text, mismatched trace IDs, invalid deltas and missing stub scores.
 - **W28** Choose one seeded trace per eligible cohort and session. The prior first-eligible rule could miss later losses purely because of export order. Recreate both comparison bundles with the new selection rule.

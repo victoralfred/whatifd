@@ -3,7 +3,7 @@ name: release
 on:
   push:
     tags:
-      - "v*.*.*"
+      - "v0.3.2rc1"
 
 permissions:
   contents: read
@@ -21,7 +21,7 @@ jobs:
           python-version: "3.12"
       - name: Check release tag and published distributions
         id: publication
-        run: python scripts/check_release.py --tag "$GITHUB_REF_NAME" --pypi-preflight pypi.org
+        run: python scripts/check_release.py --tag "$GITHUB_REF_NAME" --pypi-preflight test.pypi.org
 
   build:
     name: build distributions
@@ -102,7 +102,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi-whatifd
-      url: https://pypi.org/p/whatifd
+      url: https://test.pypi.org/p/whatifd
     permissions:
       id-token: write
     steps:
@@ -115,6 +115,8 @@ jobs:
       # to a full commit SHA instead of `release/v1` before tagging
       # — see RELEASING.md "Supply-chain hardening" section.
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
 
   publish-whatifd-langfuse:
     name: publish whatifd-langfuse to PyPI
@@ -122,7 +124,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi-whatifd-langfuse
-      url: https://pypi.org/p/whatifd-langfuse
+      url: https://test.pypi.org/p/whatifd-langfuse
     permissions:
       id-token: write
     steps:
@@ -135,6 +137,8 @@ jobs:
       # to a full commit SHA instead of `release/v1` before tagging
       # — see RELEASING.md "Supply-chain hardening" section.
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
 
   publish-whatifd-inspect-ai:
     name: publish whatifd-inspect-ai to PyPI
@@ -142,7 +146,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi-whatifd-inspect-ai
-      url: https://pypi.org/p/whatifd-inspect-ai
+      url: https://test.pypi.org/p/whatifd-inspect-ai
     permissions:
       id-token: write
     steps:
@@ -155,6 +159,8 @@ jobs:
       # to a full commit SHA instead of `release/v1` before tagging
       # — see RELEASING.md "Supply-chain hardening" section.
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
 
   publish-whatifd-phoenix:
     name: publish whatifd-phoenix to PyPI
@@ -162,7 +168,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi-whatifd-phoenix
-      url: https://pypi.org/p/whatifd-phoenix
+      url: https://test.pypi.org/p/whatifd-phoenix
     permissions:
       id-token: write
     steps:
@@ -171,6 +177,8 @@ jobs:
           name: dist-whatifd-phoenix
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
 
   publish-whatifd-datadog:
     name: publish whatifd-datadog to PyPI
@@ -178,7 +186,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi-whatifd-datadog
-      url: https://pypi.org/p/whatifd-datadog
+      url: https://test.pypi.org/p/whatifd-datadog
     permissions:
       id-token: write
     steps:
@@ -187,32 +195,5 @@ jobs:
           name: dist-whatifd-datadog
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
-
-  github-release:
-    name: github release with notes
-    needs:
-      - publish-whatifd
-      - publish-whatifd-langfuse
-      - publish-whatifd-inspect-ai
-      - publish-whatifd-phoenix
-      - publish-whatifd-datadog
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v6
         with:
-          fetch-depth: 0
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: dist-*
-          merge-multiple: true
-          path: dist/
-      - name: Create GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "${{ github.ref_name }}" \
-            dist/* \
-            --title "${{ github.ref_name }}" \
-            --generate-notes
+          repository-url: https://test.pypi.org/legacy/

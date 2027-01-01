@@ -10,10 +10,10 @@
 #
 # Usage (consumer .gitlab-ci.yml):
 #   include:
-#     - component: $CI_SERVER_FQDN/victoralfred32/whatifd-gitlab/whatifd-fork@v0.3.2
+#     - component: $CI_SERVER_FQDN/victoralfred32/whatifd-gitlab/whatifd-fork@v0.3.2rc1
 #       inputs:
 #         config: whatifd.config.yaml
-#         pip-install: "whatifd==0.3.2 whatifd-langfuse==0.3.2"
+#         pip-install: "whatifd==0.3.2rc1 whatifd-langfuse==0.3.2rc1"
 
 spec:
   inputs:
@@ -27,11 +27,11 @@ spec:
       default: whatifd.config.yaml
       description: Path to the whatifd config file.
     pip-install:
-      default: "whatifd==0.3.2"
+      default: "whatifd==0.3.2rc1"
       description: >-
         Space-separated pip install spec. Add the adapter you use, e.g.
-        "whatifd==0.3.2 whatifd-langfuse==0.3.2" or
-        "whatifd==0.3.2 whatifd-datadog[live]==0.3.2".
+        "whatifd==0.3.2rc1 whatifd-langfuse==0.3.2rc1" or
+        "whatifd==0.3.2rc1 whatifd-datadog[live]==0.3.2rc1".
     fail-on-dont-ship:
       default: "true"
       description: >-

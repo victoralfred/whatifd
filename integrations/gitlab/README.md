@@ -10,10 +10,10 @@ The template in this directory is the source for the published component. See th
 
 ```yaml
 include:
-  - component: $CI_SERVER_FQDN/victoralfred32/whatifd-gitlab/whatifd-fork@v0.3.2
+  - component: $CI_SERVER_FQDN/victoralfred32/whatifd-gitlab/whatifd-fork@v0.3.2rc1
     inputs:
       config: whatifd.config.yaml
-      pip-install: "whatifd==0.3.2 whatifd-langfuse==0.3.2"
+      pip-install: "whatifd==0.3.2rc1 whatifd-langfuse==0.3.2rc1"
 
 # Provide adapter credentials and any note token through protected, masked CI variables.
 ```
@@ -29,7 +29,7 @@ Use a whatifd build that includes `whatifd verify-bundle` and returns
 | `stage` | `test` | Pipeline stage to run in. |
 | `image` | `python:3.12-slim` | Image (Python 3.11.5+). |
 | `config` | `whatifd.config.yaml` | whatifd config path. |
-| `pip-install` | `whatifd==0.3.2` | Space-separated requirements. Pin adapters to the same release. |
+| `pip-install` | `whatifd==0.3.2rc1` | Space-separated requirements. Pin adapters to the same release. |
 | `fail-on-dont-ship` | `true` | Fail the job on Don't-Ship/Inconclusive (exit 1/2). |
 | `comment-on-mr` | `true` | Post a verified verdict and evaluated revision when a trusted MR job has `GITLAB_TOKEN`. |
 
@@ -62,6 +62,6 @@ Sync this README, `.gitlab-ci.yml`, and `templates/whatifd-fork.yml` to
 the [Catalog project](https://gitlab.com/victoralfred32/whatifd-gitlab),
 preserving the template path and the project's existing security jobs.
 Once all five Python packages are available on PyPI, tag that commit
-`v0.3.2`. The tag pipeline installs and checks the published packages,
+`v0.3.2rc1`. The tag pipeline installs and checks the published packages,
 verifies a demo bundle, and creates the Catalog release. Then smoke-test
 the published component in a consumer merge request.

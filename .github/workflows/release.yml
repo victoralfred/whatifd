@@ -9,8 +9,24 @@ permissions:
   contents: read
 
 jobs:
+  preflight:
+    name: check workspace versions and PyPI publication
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.publication.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Check release tag and published distributions
+        id: publication
+        run: python scripts/check_release.py --tag "$GITHUB_REF_NAME" --pypi-preflight pypi.org
+
   build:
     name: build distributions
+    needs: preflight
+    if: needs.preflight.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -21,8 +37,6 @@ jobs:
           version: "0.13.5"
           python-version: "3.12"
           enable-cache: true
-      - name: Verify tag matches release workspace versions
-        run: uv run --no-project python scripts/check_release.py --tag "$GITHUB_REF_NAME"
       - name: Install locked workspace
         run: uv sync --locked --all-packages --all-extras --group workspace --group build
       - name: Run tests

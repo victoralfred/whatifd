@@ -55,6 +55,8 @@ git push origin vX.Y.Z
 
 The push triggers `.github/workflows/release.yml`. Monitor at `https://github.com/victoralfred/whatifd/actions`.
 
+The workflow checks every tagged workspace package on PyPI before building. If all packages already have a non-yanked wheel and source distribution, the run succeeds at preflight and skips build, upload, and GitHub release creation. A partial release or an unavailable PyPI check stops the run before upload. A tag push uses the workflow in the tagged commit, so older tags still run their original workflow.
+
 ### 3. Verify
 
 After the workflow completes:
@@ -95,7 +97,7 @@ If `whatifd` publishes but one of the adapters fails, the resulting state is inc
 > **Note on workflow shape.** The TestPyPI route is intentionally **manual and ephemeral** — there's no committed `release-rc.yml` or auto-detected pre-release branch in `.github/workflows/`. Each dry-run is a temporary local edit on a throwaway branch (`release-testpypi-rc`-style), not a permanent surface that future maintainers need to keep in sync. This keeps the canonical release path single-source (`release.yml` → PyPI) while preserving the option for ad-hoc dry-runs.
 
 Steps:
-1. Configure a parallel set of TestPyPI Trusted Publishers at https://test.pypi.org/manage/account/publishing/ — same owner / repo / workflow / environment-name claims; `test.pypi.org` is a separate registry from `pypi.org` so the publishers don't collide.
+1. In the temporary workflow, set the preflight argument to `--pypi-preflight test.pypi.org`. Configure a parallel set of TestPyPI Trusted Publishers at https://test.pypi.org/manage/account/publishing/ — same owner / repo / workflow / environment-name claims; `test.pypi.org` is a separate registry from `pypi.org` so the publishers don't collide.
 2. In a temporary workflow branch, point each `pypa/gh-action-pypi-publish` step at TestPyPI by adding `repository-url: https://test.pypi.org/legacy/`.
 3. **On the same throwaway branch, bump every workspace `pyproject.toml` version to `X.Y.ZrcN`** (root + all four adapters). The git tag is metadata only — PyPI publishes whatever the `pyproject.toml` `version` field declares. The tag↔version guard in `release.yml` will fail the workflow if these disagree ([cardinal #1](./CLAUDE.md#cardinal-rules-non-negotiable): failure-as-data, structural enforcement, not convention). Skipping this step silently publishes the wrong version and burns the slot.
 4. Tag and push `vX.Y.ZrcN` (e.g., `v0.2.0rc1`). Verify all five packages appear at `https://test.pypi.org/project/whatifd/X.Y.ZrcN/` etc.

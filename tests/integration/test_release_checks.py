@@ -2,7 +2,10 @@
 
 import json
 import runpy
+import sys
+from io import BytesIO
 from pathlib import Path
+from urllib.error import HTTPError
 
 import pytest
 import yaml
@@ -41,6 +44,74 @@ def test_modeled_release_rejects_drift_in_every_workspace_member(
         release_checks["check_versions"](projects, "1.0.0")
 
 
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("published", "false"),
+        ("new", "true"),
+        ("partial", None),
+        ("wheel_only", None),
+        ("yanked", None),
+        ("no_files", None),
+        ("malformed", None),
+        ("unavailable", None),
+        ("wrong_tag", None),
+    ],
+)
+def test_release_preflight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release_checks, scenario: str, expected
+) -> None:
+    main = release_checks["main"]
+    projects = release_checks["release_projects"](_ROOT)
+    version = projects[0].version
+    calls = []
+    missing = f"/{projects[-1].name}/"
+
+    def fetch(url, *, timeout):
+        assert timeout > 0
+        calls.append(url)
+        if scenario == "new" or (scenario == "partial" and missing in url):
+            raise HTTPError(url, 404, "Not Found", {}, None)
+        if scenario == "unavailable":
+            raise HTTPError(url, 503, "Service Unavailable", {}, None)
+        files = [{"packagetype": "bdist_wheel", "yanked": False}]
+        if scenario != "wheel_only":
+            files.append({"packagetype": "sdist", "yanked": scenario == "yanked"})
+        if scenario == "no_files":
+            files = []
+        payload = {} if scenario == "malformed" else {"urls": files}
+        return BytesIO(json.dumps(payload).encode())
+
+    output = tmp_path / "github-output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setitem(main.__globals__, "urlopen", fetch)
+    tag = "v999.999.999" if scenario == "wrong_tag" else f"v{version}"
+    index = "test.pypi.org" if scenario == "new" else "pypi.org"
+    monkeypatch.setattr(sys, "argv", ["check_release.py", "--tag", tag, "--pypi-preflight", index])
+    urls = [f"https://{index}/pypi/{project.name}/{version}/json" for project in projects]
+
+    if expected is not None:
+        main()
+        assert calls == urls
+        assert output.read_text(encoding="utf-8") == f"publish={expected}\n"
+        return
+
+    errors = {
+        "malformed": "Invalid release metadata",
+        "unavailable": "HTTP 503",
+        "wrong_tag": "disagrees",
+    }
+    with pytest.raises(ValueError, match=errors.get(scenario, "partially published")):
+        main()
+    assert not output.exists()
+    if scenario == "wrong_tag":
+        assert calls == []
+    elif scenario in {"malformed", "unavailable"}:
+        assert calls == urls[:1]
+    else:
+        assert calls == urls
+
+
 def test_release_uploads_every_workspace_distribution(release_checks) -> None:
     path = _ROOT / ".github/workflows/release.yml"
     jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
@@ -60,6 +131,21 @@ def test_release_uploads_every_workspace_distribution(release_checks) -> None:
             for step in jobs[f"publish-{project.name}"]["steps"]
         )
     assert uploads == expected
+
+    preflight = jobs["preflight"]
+    assert preflight["outputs"]["publish"] == "${{ steps.publication.outputs.publish }}"
+    step = next(step for step in preflight["steps"] if step.get("id") == "publication")
+    assert step["run"] == (
+        'python scripts/check_release.py --tag "$GITHUB_REF_NAME" --pypi-preflight pypi.org'
+    )
+    assert jobs["build"]["needs"] == "preflight"
+    assert jobs["build"]["if"] == "needs.preflight.outputs.publish == 'true'"
+    assert jobs["publish-whatifd"]["needs"] == "build"
+    adapters = {f"publish-{p.name}" for p in projects if p.name != "whatifd"}
+    assert all(jobs[job]["needs"] == "publish-whatifd" for job in adapters)
+    assert set(jobs["github-release"]["needs"]) == {"publish-whatifd", *adapters}
+    # These jobs use GitHub's default success condition to propagate skips.
+    assert all("if" not in jobs[job] for job in {"publish-whatifd", "github-release", *adapters})
 
 
 @pytest.mark.parametrize(

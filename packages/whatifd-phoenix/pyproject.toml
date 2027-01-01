@@ -4,7 +4,7 @@ version = "0.3.1"
 description = "Arize Phoenix / OpenInference `TraceSource` adapter for whatifd. Phase D of the v0.2 plan."
 readme = "README.md"
 license = { text = "Apache-2.0" }
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 authors = [
   { name = "victoralfred" },
 ]

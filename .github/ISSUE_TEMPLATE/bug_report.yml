@@ -88,7 +88,7 @@ body:
       options:
         - label: I searched existing open and closed issues for duplicates.
           required: true
-        - label: I am running a supported Python version (>= 3.11).
+        - label: I am running a supported Python version (>= 3.11.5).
           required: true
         - label: I have read DESIGN.md and this is unexpected behavior, not a non-goal.
           required: true

@@ -12,6 +12,11 @@ change is called out under `### Changed (BREAKING)`.
 
 ## [Unreleased]
 
+### Security
+
+- Require Python 3.11.5 or later and Soup Sieve 4.0 or later when installing the Inspect AI integration. This removes the affected Soup Sieve 2.10 lockfile entry for CVE-2026-126190, CVE-2026-126191, and CVE-2026-126193.
+- Audit every registry package and version in the workspace lockfile, including versions resolved for other Python versions or platforms.
+
 ## [0.3.1] - 2027-01-01
 
 ### Added

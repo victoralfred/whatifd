@@ -29,9 +29,15 @@ jobs:
       - name: Audit the locked workspace dependency set
         run: |
           uv sync --locked --only-group security
-          requirements="$RUNNER_TEMP/whatifd-audit-requirements.txt"
-          uv export --quiet --locked --all-packages --all-extras --group workspace --group build --no-emit-workspace --no-hashes -o "$requirements"
-          uv run --no-sync pip-audit --strict --no-deps --disable-pip -r "$requirements"
+          audit_inputs="$RUNNER_TEMP/whatifd-audit-inputs"
+          python scripts/export_audit_requirements.py uv.lock "$audit_inputs"
+          failed=0
+          for requirements in "$audit_inputs"/requirements-*.txt; do
+            if ! uv run --no-sync pip-audit --strict --no-deps --disable-pip -r "$requirements"; then
+              failed=1
+            fi
+          done
+          exit "$failed"
 
   bandit:
     name: bandit (Python SAST)

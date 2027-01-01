@@ -148,6 +148,23 @@ def test_release_uploads_every_workspace_distribution(release_checks) -> None:
     assert all("if" not in jobs[job] for job in {"publish-whatifd", "github-release", *adapters})
 
 
+def test_published_ci_integrations_match_workspace_release(release_checks) -> None:
+    version = release_checks["release_projects"](_ROOT)[0].version
+    action_dir = _ROOT / ".github/actions/whatifd-fork"
+    metadata = yaml.safe_load((action_dir / "action.yml").read_text(encoding="utf-8"))
+    assert 0 < len(metadata["description"].strip()) < 125
+    action_readme = (action_dir / "README.md").read_text(encoding="utf-8")
+    assert f"whatifd=={version}" in action_readme
+    assert f"whatifd-inspect-ai=={version}" in action_readme
+
+    component_dir = _ROOT / "integrations/gitlab"
+    template = (component_dir / "templates/whatifd-fork.yml").read_text(encoding="utf-8")
+    spec, _ = yaml.safe_load_all(template)
+    assert spec["spec"]["inputs"]["pip-install"]["default"] == f"whatifd=={version}"
+    readme = (component_dir / "README.md").read_text(encoding="utf-8")
+    assert f"whatifd-fork@v{version}" in readme
+
+
 @pytest.mark.parametrize(
     ("scenario", "exit_code"),
     [("ship", 0), ("dont-ship", 1), ("inconclusive", 2)],

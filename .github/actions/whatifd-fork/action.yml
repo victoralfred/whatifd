@@ -1,9 +1,5 @@
 name: whatifd fork
-description: |
-  Run a whatifd experiment and surface the verdict as a PR comment + status
-  annotation. Thin wrapper over `whatifd fork --config <path>`. The CLI is
-  already CI-ready; this Action saves the boilerplate of capturing the report
-  files and posting the comment.
+description: Run whatifd experiments and report verified verdicts on GitHub pull requests.
 
 inputs:
   config:

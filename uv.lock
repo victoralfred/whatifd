@@ -4165,7 +4165,7 @@ wheels = [
 
 [[package]]
 name = "whatifd"
-version = "0.3.0"
+version = "0.3.1"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
@@ -4259,7 +4259,7 @@ workspace = [
 
 [[package]]
 name = "whatifd-datadog"
-version = "0.3.0"
+version = "0.3.1"
 source = { editable = "packages/whatifd-datadog" }
 dependencies = [
     { name = "whatifd" },
@@ -4283,7 +4283,7 @@ provides-extras = ["dev", "live"]
 
 [[package]]
 name = "whatifd-inspect-ai"
-version = "0.3.0"
+version = "0.3.1"
 source = { editable = "packages/whatifd-inspect-ai" }
 dependencies = [
     { name = "inspect-ai" },
@@ -4307,7 +4307,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "whatifd-langfuse"
-version = "0.3.0"
+version = "0.3.1"
 source = { editable = "packages/whatifd-langfuse" }
 dependencies = [
     { name = "langfuse" },
@@ -4333,7 +4333,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "whatifd-phoenix"
-version = "0.3.0"
+version = "0.3.1"
 source = { editable = "packages/whatifd-phoenix" }
 dependencies = [
     { name = "whatifd" },

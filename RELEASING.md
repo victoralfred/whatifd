@@ -88,7 +88,7 @@ The build job builds all five in sequence; a failure in one fails the whole tag'
 
 If `whatifd` publishes but one of the adapters fails, the resulting state is inconsistent (e.g., users can install `whatifd` but the adapters reference a now-orphaned version). The recovery is:
 
-1. **Bump ALL five packages to the next patch** (e.g., `0.2.1` everywhere — root + four adapters). Workspace version parity is a release invariant that operator-facing docs (README version table, CHANGELOG, schema URI mapping) depend on; `tests/unit/whatifd/test_version_parity.py` pins it. Skipping any bump orphans that package against the others, breaking the "one workspace, one version" mental model.
+1. **Bump ALL five packages to the next patch** (e.g., `0.3.1` everywhere — root + four adapters). Workspace version parity is a release invariant that operator-facing docs (README version table, CHANGELOG, schema URI mapping) depend on; `tests/unit/whatifd/test_version_parity.py` pins it. Skipping any bump orphans that package against the others, breaking the "one workspace, one version" mental model.
 2. Update the adapters' `dependencies` to require `whatifd==<new-version>` (or `>=` if you don't need strict parity).
 3. Tag `vX.Y.Z` and re-run the workflow. PyPI rejects republishing a version, so the bump is necessary even if no source changed. Adapters publish after the root succeeds.
 
@@ -98,7 +98,7 @@ If `whatifd` publishes but one of the adapters fails, the resulting state is inc
 
 Steps:
 1. In the temporary workflow, set the preflight argument to `--pypi-preflight test.pypi.org`. Configure a parallel set of TestPyPI Trusted Publishers at https://test.pypi.org/manage/account/publishing/ — same owner / repo / workflow / environment-name claims; `test.pypi.org` is a separate registry from `pypi.org` so the publishers don't collide.
-2. In a temporary workflow branch, point each `pypa/gh-action-pypi-publish` step at TestPyPI by adding `repository-url: https://test.pypi.org/legacy/`.
+2. On the temporary branch, disable the tag trigger in `.github/workflows/sync-action.yml` so the Marketplace mirror only receives the final release. Point each `pypa/gh-action-pypi-publish` step at TestPyPI by adding `repository-url: https://test.pypi.org/legacy/`.
 3. **On the same throwaway branch, bump every workspace `pyproject.toml` version to `X.Y.ZrcN`** (root + all four adapters). The git tag is metadata only — PyPI publishes whatever the `pyproject.toml` `version` field declares. The tag↔version guard in `release.yml` will fail the workflow if these disagree ([cardinal #1](./CLAUDE.md#cardinal-rules-non-negotiable): failure-as-data, structural enforcement, not convention). Skipping this step silently publishes the wrong version and burns the slot.
 4. Tag and push `vX.Y.ZrcN` (e.g., `v0.2.0rc1`). Verify all five packages appear at `https://test.pypi.org/project/whatifd/X.Y.ZrcN/` etc.
 5. `pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ whatifd==X.Y.ZrcN whatifd-langfuse==X.Y.ZrcN whatifd-inspect-ai==X.Y.ZrcN whatifd-phoenix==X.Y.ZrcN whatifd-datadog==X.Y.ZrcN` in a clean venv.

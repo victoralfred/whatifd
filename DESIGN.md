@@ -356,6 +356,18 @@ whatifd fork --config whatifd.config.yaml --change system_prompt=prompts/v3.txt
 - W03: year-2 plan; **v0.3.0 released** with live-tool-replay opt-in + sample CI repo.
 - W04: **year-in-review post** - headline numbers + Path Z demo as proof of trajectory.
 
+### v0.3.1 distribution milestone
+
+**Complete.** [The v0.3.1 release](https://github.com/victoralfred/whatifd/releases/tag/v0.3.1)
+shipped through all three channels.
+
+- [PyPI](https://pypi.org/project/whatifd/0.3.1/) carries the core package and the four adapter packages.
+- [GitHub Marketplace](https://github.com/marketplace/actions/whatifd-fork) lists the `whatifd-fork` action at `v0.3.1`.
+- [GitLab CI/CD Catalog](https://gitlab.com/explore/catalog/victoralfred32/whatifd-gitlab) lists the `whatifd-fork` component at `v0.3.1`.
+
+Synthetic consumer workflows verified that both integrations gate on Ship
+and Don’t Ship and post the expected PR or MR comment.
+
 ## Risks
 
 1. **Silent regression on non-failure cases (mitigated, not eliminated).** If users skip baseline cohort (`mode: failures_only`), they optimize for fixing failures while degrading successes. *Mitigation*: baseline runs by default in v0.1; the `failures_only` mode produces a loud "Verdict confidence: limited" warning in every report.

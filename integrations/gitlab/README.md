@@ -64,22 +64,12 @@ The component uses Python's standard library for JSON and note publication.
 GitLab CI/CD Catalog components must live in their own project marked as a
 catalog resource:
 
-1. Create a GitLab project `<group>/whatifd-gitlab` (public, or internal per
-   your org).
-2. Add `templates/whatifd-fork.yml` (copy from this monorepo path) + a README
-   at the project root. The component path becomes
-   `whatifd-fork` (file `templates/whatifd-fork.yml`).
-3. In the project: **Settings → General → Visibility → CI/CD Catalog project**
-   — enable "CI/CD Catalog resource".
-4. Release the bundle-aware whatifd package before publishing the component.
-   Create a component release (tag `v1.0.0` + a release via the `release:` keyword or the
-   UI). Publishing a release lists/updates the component in the Catalog at the
-   version + the `@1` major alias.
-5. Consumers then `include: component: $CI_SERVER_FQDN/<group>/whatifd-gitlab/whatifd-fork@1`.
+1. Create the GitLab project `<group>/whatifd-gitlab` with a project description. Copy this README, `.gitlab-ci.yml`, and `templates/whatifd-fork.yml` to the project root, preserving the `templates/` path.
+2. Enable **CI/CD Catalog resource** in **Settings → General → Visibility**.
+3. For the matching release, wait until all five Python packages are available on PyPI, then push the component tag `v0.3.1` to the Catalog project. The tag pipeline installs all five packages at the tagged version, checks their requirements, and verifies a demo bundle before creating the Catalog release.
+4. Smoke-test a consumer pipeline. Include `$CI_SERVER_FQDN/<group>/whatifd-gitlab/whatifd-fork@0.3.1` and give its `pip-install` input `whatifd==0.3.1` plus the required adapter at the same version.
 
-Keep `templates/whatifd-fork.yml` in sync with the monorepo source on each
-release (manual copy, or a mirror job analogous to the GitHub
-`sync-action.yml`).
+Keep the template and release pipeline in sync with this directory for each release.
 
 ## Status
 

@@ -15,7 +15,7 @@ token secret exists — so nothing here blocks normal releases.
 ## One-time setup
 
 ### 1. Create the public action repo
-- Create `github.com/victoralfred/whatifd-action` (public, empty — no README).
+- Create the public `github.com/victoralfred/whatifd-action` repo and initialize its `main` branch with a README or empty commit. The sync job needs a branch to check out.
 - It will be populated entirely by the sync workflow; do not hand-edit it.
 
 ### 2. Create a cross-repo sync token
@@ -69,7 +69,7 @@ The sync workflow needs write access to `whatifd-action` from inside a
 ## What the sync workflow does NOT do
 - It does not create the repo, accept the agreement, or publish the listing —
   those are the steps above.
-- It does not push if there are no changes (idempotent re-runs are safe).
+- A new exact version tag is published even when the action files are unchanged. Reruns for an existing exact tag skip the push.
 - It is guarded: no `ACTION_SYNC_TOKEN` → no-op, so it can't break releases
   before P3 is provisioned.
 

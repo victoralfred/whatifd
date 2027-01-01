@@ -12,6 +12,8 @@ change is called out under `### Changed (BREAKING)`.
 
 ## [Unreleased]
 
+## [0.3.1] - 2027-01-01
+
 ### Added
 
 - **`whatifd exec-check <target>`** — a conformance harness for the `exec:` runner lane (`whatifd-exec/1`). Spawns the child and drives it through `hello` → a probe `replay_request` (answering any `tool_lookup` from a synthetic cache) → clean `shutdown`, printing pass/fail per behavior, so you can validate that a non-Python runner speaks the protocol before wiring it into a full `whatifd fork` run. Checks protocol conformance (framing, handshake, a valid `ReplayOutput`, teardown), not agent answer quality; exit 0 if it conforms, 2 otherwise.
@@ -20,6 +22,8 @@ change is called out under `### Changed (BREAKING)`.
 - **`whatifd report-migrate` now writes human-readable indented JSON by default** (#79). The migrator artifact's audience is an operator diffing a v0.1 report against its migrated v0.2 form, not a hash function — so a single very long line was the wrong default. New `--indent/--no-indent` flag (default `--indent`); `--no-indent` restores the compact canonical form. Backed by a new `whatifd.serialization.indented_json_bytes` helper that carries the same cardinal-#5 `Sensitive[T]` rejection as `canonical_json_bytes`.
 
 ### Fixed
+
+- Publish the exact GitHub Action version tag even when the action contents match the previous release.
 
 - Skip the Python release jobs when every workspace package for the pushed tag already has a wheel and source distribution on PyPI.
 
@@ -777,7 +781,8 @@ Skill references updated: `type-model.md` (CohortResult split + accept_no_ci rem
 
 ---
 
-[Unreleased]: https://github.com/victoralfred/whatifd/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/victoralfred/whatifd/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/victoralfred/whatifd/compare/v0.3.0...v0.3.1
 [0.1.0]: https://github.com/victoralfred/whatifd/releases/tag/v0.1.0
 - Base-controlled doctrine review executes trusted code and publishes only a validated status. The PR evaluation example separates the credentialed harness from an isolated OCI worker and a minimal verdict publisher.
 - Fork artifacts use run-local trace references, scrubbed diagnostics, per-run sensitive-access provenance, and owner-only permissions.

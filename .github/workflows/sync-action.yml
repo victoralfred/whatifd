@@ -5,7 +5,7 @@ name: sync whatifd-action
 # root-level `action.yml`. This workflow keeps that repo in sync with the
 # monorepo's canonical composite action: on each release tag it copies
 # `action.yml` + a marketplace README into the action repo and tags it with
-# the matching version + a moving major tag (`v1`).
+# the matching version + a moving major tag (`v0` for 0.x releases).
 #
 # INERT UNTIL PROVISIONED: the job is guarded on the `ACTION_SYNC_TOKEN`
 # secret. Until the owner creates the action repo + adds that token (see
@@ -47,6 +47,8 @@ jobs:
       - name: Checkout whatifd (source of truth)
         if: steps.guard.outputs.skip == 'false'
         uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref && format('refs/tags/{0}', inputs.ref) || github.ref }}
 
       - name: Checkout whatifd-action (publish target)
         if: steps.guard.outputs.skip == 'false'
@@ -55,6 +57,7 @@ jobs:
           repository: victoralfred/whatifd-action
           token: ${{ secrets.ACTION_SYNC_TOKEN }}
           path: action-repo
+          fetch-depth: 0
 
       - name: Sync action.yml + marketplace README, tag, push
         if: steps.guard.outputs.skip == 'false'
@@ -68,11 +71,15 @@ jobs:
           # Resolve the version from the dispatch input or the triggering tag.
           raw_ref="${INPUT_REF:-$PUSH_REF}"
           ver="${raw_ref#v}"
-          if [[ -z "$ver" ]]; then
-            echo "::error title=sync-action::could not resolve a version to sync (no tag / input)."
+          if [[ ! "$raw_ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error title=sync-action::expected a stable release tag in vX.Y.Z form."
             exit 1
           fi
           major="v${ver%%.*}"
+          if git -C action-repo show-ref --verify --quiet "refs/tags/$raw_ref"; then
+            echo "::notice title=sync-action::$raw_ref already exists in the action repo."
+            exit 0
+          fi
 
           src=".github/actions/whatifd-fork"
           cp "$src/action.yml" action-repo/action.yml
@@ -88,15 +95,10 @@ jobs:
           git config user.name "whatifd release bot"
           git config user.email "release-bot@whatif.codes"
           git add -A
-          if git diff --cached --quiet; then
-            echo "::notice title=sync-action::no changes to sync for v${ver}."
-            exit 0
+          if ! git diff --cached --quiet; then
+            git commit -m "sync whatifd-fork action @ $raw_ref"
           fi
-          git commit -m "sync whatifd-fork action @ v${ver}"
-          # Exact version tag (immutable) + moving major tag (consumers pin @v1).
-          git tag -f "v${ver}"
-          git tag -f "${major}"
-          git push origin "HEAD:${GITHUB_REF_NAME:-main}" || git push origin HEAD:main
-          git push -f origin "v${ver}"
-          git push -f origin "${major}"
+          git tag "$raw_ref"
+          git tag -f "$major"
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/$raw_ref" "+refs/tags/$major"
           echo "::notice title=sync-action::synced v${ver} (+ ${major}) to victoralfred/whatifd-action."

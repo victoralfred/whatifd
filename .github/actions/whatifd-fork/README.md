@@ -10,6 +10,10 @@ mapping the exit code to a status annotation.
 
 ## Usage
 
+For Action `v0.3.2`, install the matching Python security release and any
+required adapters. whatifd 0.3.2 requires Python 3.11.5 or later. The Action
+uses the installed CLI.
+
 ```yaml
 # .github/workflows/whatifd-pr-check.yml
 name: whatifd PR verdict
@@ -34,7 +38,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install whatifd
-        run: uv pip install whatifd whatifd-langfuse whatifd-inspect-ai
+        run: uv pip install --system whatifd==0.3.2 whatifd-langfuse==0.3.2 whatifd-inspect-ai==0.3.2
 
       - name: Run whatifd fork
         uses: ./.github/actions/whatifd-fork

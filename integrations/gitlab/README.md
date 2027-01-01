@@ -4,19 +4,16 @@ A GitLab **CI/CD Catalog component** that runs `whatifd fork` in a pipeline,
 verifies the report bundle, gates on the accepted verdict, and can post
 a verdict note on the merge request.
 
-Canonical source: `integrations/gitlab/templates/whatifd-fork.yml` in the
-whatifd monorepo. **Publication** lives in a dedicated GitLab project (a
-catalog resource) — see "Publishing" below; that part is owner-only (this repo
-can't create GitLab projects).
+The template in this directory is the source for the published component. See the [GitLab Catalog project](https://gitlab.com/explore/catalog/victoralfred32/whatifd-gitlab).
 
 ## Usage (consumer `.gitlab-ci.yml`)
 
 ```yaml
 include:
-  - component: $CI_SERVER_FQDN/<group>/whatifd-gitlab/whatifd-fork@1
+  - component: $CI_SERVER_FQDN/victoralfred32/whatifd-gitlab/whatifd-fork@v0.3.2
     inputs:
       config: whatifd.config.yaml
-      pip-install: "whatifd whatifd-langfuse"   # + the adapter you use
+      pip-install: "whatifd==0.3.2 whatifd-langfuse==0.3.2"
 
 # Provide adapter credentials and any note token through protected, masked CI variables.
 ```
@@ -32,7 +29,7 @@ Use a whatifd build that includes `whatifd verify-bundle` and returns
 | `stage` | `test` | Pipeline stage to run in. |
 | `image` | `python:3.12-slim` | Image (Python 3.11.5+). |
 | `config` | `whatifd.config.yaml` | whatifd config path. |
-| `pip-install` | `whatifd` | Space-separated install spec; add your adapter, e.g. `whatifd whatifd-datadog[live]`. |
+| `pip-install` | `whatifd==0.3.2` | Space-separated requirements. Pin adapters to the same release. |
 | `fail-on-dont-ship` | `true` | Fail the job on Don't-Ship/Inconclusive (exit 1/2). |
 | `comment-on-mr` | `true` | Post a verified verdict and evaluated revision when a trusted MR job has `GITLAB_TOKEN`. |
 
@@ -59,22 +56,12 @@ trusted pipelines with trusted configuration and runners.
 
 The component uses Python's standard library for JSON and note publication.
 
-## Publishing (owner-only)
+## Publishing
 
-GitLab CI/CD Catalog components must live in their own project marked as a
-catalog resource:
-
-1. Create the GitLab project `<group>/whatifd-gitlab` with a project description. Copy this README, `.gitlab-ci.yml`, and `templates/whatifd-fork.yml` to the project root, preserving the `templates/` path.
-2. Enable **CI/CD Catalog resource** in **Settings → General → Visibility**.
-3. For the matching release, wait until all five Python packages are available on PyPI, then push the component tag `v0.3.1` to the Catalog project. The tag pipeline installs all five packages at the tagged version, checks their requirements, and verifies a demo bundle before creating the Catalog release.
-4. Smoke-test a consumer pipeline. Include `$CI_SERVER_FQDN/<group>/whatifd-gitlab/whatifd-fork@0.3.1` and give its `pip-install` input `whatifd==0.3.1` plus the required adapter at the same version.
-
-Keep the template and release pipeline in sync with this directory for each release.
-
-## Status
-
-| Surface | State |
-|---|---|
-| Component template (verify, gate, and verdict artifact) | Implemented |
-| MR note with a configured `GITLAB_TOKEN` | Implemented |
-| Catalog project + publication | ❌ owner-only (steps above) |
+Sync this README, `.gitlab-ci.yml`, and `templates/whatifd-fork.yml` to
+the [Catalog project](https://gitlab.com/victoralfred32/whatifd-gitlab),
+preserving the template path and the project's existing security jobs.
+Once all five Python packages are available on PyPI, tag that commit
+`v0.3.2`. The tag pipeline installs and checks the published packages,
+verifies a demo bundle, and creates the Catalog release. Then smoke-test
+the published component in a consumer merge request.

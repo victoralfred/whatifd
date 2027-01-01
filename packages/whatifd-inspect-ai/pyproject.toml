@@ -4,7 +4,7 @@ version = "0.3.1"
 description = "Inspect AI `Scorer` adapter for whatifd."
 readme = "README.md"
 license = { text = "Apache-2.0" }
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 authors = [
   { name = "victoralfred" },
 ]
@@ -28,6 +28,7 @@ classifiers = [
 dependencies = [
   "whatifd>=0.3.1",
   "inspect-ai>=0.3.216,<0.4",
+  "soupsieve>=4.0",
 ]
 
 [project.optional-dependencies]

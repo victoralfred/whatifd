@@ -30,7 +30,7 @@ Use a whatifd build that includes `whatifd verify-bundle` and returns
 | Input | Default | Purpose |
 |---|---|---|
 | `stage` | `test` | Pipeline stage to run in. |
-| `image` | `python:3.12-slim` | Image (Python 3.11+). |
+| `image` | `python:3.12-slim` | Image (Python 3.11.5+). |
 | `config` | `whatifd.config.yaml` | whatifd config path. |
 | `pip-install` | `whatifd` | Space-separated install spec; add your adapter, e.g. `whatifd whatifd-datadog[live]`. |
 | `fail-on-dont-ship` | `true` | Fail the job on Don't-Ship/Inconclusive (exit 1/2). |

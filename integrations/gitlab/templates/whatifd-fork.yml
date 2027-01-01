@@ -22,7 +22,7 @@ spec:
       description: Pipeline stage to run in.
     image:
       default: "python:3.12-slim"
-      description: Image to run whatifd in (must have Python 3.11+).
+      description: Image to run whatifd in (must have Python 3.11.5+).
     config:
       default: whatifd.config.yaml
       description: Path to the whatifd config file.

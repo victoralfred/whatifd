@@ -19,6 +19,23 @@ When you change a prompt, model, or tool in an LLM system, you don't actually kn
 
 ![whatifd on one page](./experiment_runner_overview.png)
 
+## Current release
+
+**v0.3.1 is complete.** The Python packages and both CI integrations are available.
+
+| Channel | Release | Use |
+| --- | --- | --- |
+| Python | [PyPI v0.3.1](https://pypi.org/project/whatifd/0.3.1/) | `pip install whatifd==0.3.1` |
+| GitHub Actions | [GitHub Marketplace](https://github.com/marketplace/actions/whatifd-fork) | `victoralfred/whatifd-action@v0.3.1` |
+| GitLab CI | [GitLab CI/CD Catalog](https://gitlab.com/explore/catalog/victoralfred32/whatifd-gitlab) | `$CI_SERVER_FQDN/victoralfred32/whatifd-gitlab/whatifd-fork@v0.3.1` |
+
+Both published CI integrations passed consumer smoke tests with synthetic
+traces. Ship passed the gate, Don’t Ship failed it, and each integration
+posted the corresponding verdict on the pull or merge request.
+
+See the [release notes](https://github.com/victoralfred/whatifd/releases/tag/v0.3.1)
+and the [milestone roadmap](./DESIGN.md#milestones-m10-to-m12).
+
 ## Install
 
 whatifd is alpha software. Validate your source data, scorer, and release
